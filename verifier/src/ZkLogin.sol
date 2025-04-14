@@ -1,0 +1,529 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.13;
+
+import {ECDSA} from "solady/utils/ECDSA.sol";
+
+/**
+ * @title ZkLoginErrors
+ * @notice Collection of error definitions used throughout the ZkLogin system
+ */
+library ZkLoginErrors {
+    /// @notice Thrown when an ephemeral address has expired
+    error ExpiredEphAddress(uint64 expBlock, uint64 currentBlock);
+    /// @notice Thrown when a proof is invalid
+    error InvalidProof();
+    /// @notice Thrown when a Poseidon proof is invalid
+    error InvalidPoseidonProof();
+    /// @notice Thrown when account identifiers don't match
+    error InvalidAccountIdentifier(ZkLogin.AccountIdentifier newAccountIdentifier, ZkLogin.AccountIdentifier oldAccountIdentifier);
+    /// @notice Thrown when an ephemeral signature is invalid
+    error InvalidEphemeralSignature();
+    /// @notice Thrown when the signer of an ephemeral signature doesn't match the expected address
+    error InvalidEphemeralSignatureSigner(address expected, address actual);
+    /// @notice Thrown when the ephemeral public key in proof params is invalid
+    error InvalidProofParamsEphemeralPubkey(bytes ephemeralPubkey);
+    /// @notice Thrown when the address seed in proof params is invalid
+    error InvalidProofParamsAddressSeed(uint256 addressSeed);
+    /// @notice Thrown when the issuer base64 string in proof params is invalid
+    error InvalidProofParamsIssB64(string issB64);
+    /// @notice Thrown when the issuer index in payload mod 4 is invalid
+    error InvalidProofParamsIssIndexInPayloadMod4(uint8 issIndexInPayloadMod4);
+    /// @notice Thrown when the header base64 string in proof params is invalid
+    error InvalidProofParamsHeaderB64(string headerB64);
+    /// @notice Thrown when the expiration block in proof params is invalid
+    error InvalidProofParamsExpBlock(uint64 expBlock);
+    /// @notice Thrown when the modulus in proof params is invalid
+    error InvalidProofParamsModulus(uint256 modulus);
+    /// @notice Thrown when unwrapping a proof option that is None
+    error ProofOptionUnwrapFailed();
+}
+
+/**
+ * @title ZkLoginEvents
+ * @notice Collection of events emitted by the ZkLogin system
+ */
+library ZkLoginEvents {
+    /// @notice Emitted when an account is updated
+    /// @param accountIdentifier The identifier of the updated account
+    /// @param ephAddress The ephemeral address associated with the account
+    /// @param expBlock The block number when the ephemeral address expires
+    event AccountUpdated(ZkLogin.AccountIdentifier indexed accountIdentifier, address indexed ephAddress, uint64 expBlock);
+}
+
+/**
+ * @title ZkLogin
+ * @notice Core library for ZkLogin functionality
+ * @dev Provides data structures and functions for ZK proof-based authentication
+ */
+library ZkLogin {
+    /// @notice Custom type for account identifiers
+    type AccountIdentifier is bytes32;
+
+    /// @notice Account data structure
+    struct Account {
+        AccountIdentifier accountIdentifier;
+        address ephAddress;
+        uint64 expBlock;
+    }
+
+    /// @notice Global state for ZkLogin system
+    struct State {
+        mapping(AccountIdentifier accountIdentifier => Account account) accounts;
+        IJwtVerifier jwtVerifier;
+        IPoseidonVerifier poseidonVerifier;
+    }
+
+    /// @notice Signature data structure
+    struct Signature {
+        bytes ephemeralSignature;
+        ProofOption proof;
+    }
+    
+    /// @notice Poseidon proof data structure
+    struct PoseidonProof {
+        uint[2] a;
+        uint[2][2] b;
+        uint[2] c;
+        // TODO: Set this to required number of pubSignals
+        uint[1] pubSignals;
+    }
+
+    /// @notice JWT proof data structure
+    struct JwtProof {
+        uint[2] a;
+        uint[2][2] b;
+        uint[2] c;
+        uint[1] pubSignals;
+    }
+
+    /// @notice Combined proof data structure
+    struct Proof {
+        PoseidonProof poseidonProof;
+        JwtProof jwtProof;
+        ProofParams params;
+    }
+
+    /// @notice Parameters for a proof
+    struct ProofParams {
+        bytes ephemeralPubkey;
+        uint256 addressSeed;
+        string issB64;
+        uint8 issIndexInPayloadMod4;
+        string headerB64;
+        uint64 expBlock;
+        uint256 modulus;
+    }
+
+    /// @notice Optional proof container
+    struct ProofOption {
+        bytes optionalEncodedProof;
+    }
+
+    /**
+     * @notice Process a signature with optional proof
+     * @param self The ZkLogin state
+     * @param accountIdentifier The identifier of the account
+     * @param signature The signature to process
+     * @param messageHash The hash of the message that was signed
+     * @return Whether the account was updated
+     */
+    function processSignatureCalldata(
+        State storage self,
+        AccountIdentifier accountIdentifier,
+        Signature calldata signature,
+        bytes32 messageHash
+    ) internal returns (bool) {
+        return ZkLoginState.processSignatureCalldata(
+            self,
+            accountIdentifier,
+            signature,
+            messageHash
+        );
+    }
+}
+
+/**
+ * @title ZkLoginProofOption
+ * @notice Library for handling optional proofs
+ * @dev Implements Option pattern for ZkLogin proofs
+ */
+library ZkLoginProofOption {
+    /**
+     * @notice Check if a proof option contains a proof
+     * @param option The proof option to check
+     * @return True if the option contains a proof
+     */
+    function isSomeCalldata(ZkLogin.ProofOption calldata option) internal pure returns (bool) {
+        return option.optionalEncodedProof.length > 0;
+    }
+
+    /**
+     * @notice Check if a proof option is empty
+     * @param option The proof option to check
+     * @return True if the option is empty
+     */
+    function isNoneCalldata(ZkLogin.ProofOption calldata option) internal pure returns (bool) {
+        return option.optionalEncodedProof.length == 0;
+    }
+
+    /**
+     * @notice Unwrap a proof option to get the proof
+     * @param option The proof option to unwrap
+     * @return proof The unwrapped proof
+     * @dev Reverts if the option is empty
+     */
+    function unwrapCalldata(ZkLogin.ProofOption calldata option) internal pure returns (ZkLogin.Proof calldata proof) {
+        if (isNoneCalldata(option)) {
+            revert ZkLoginErrors.ProofOptionUnwrapFailed();
+        }
+
+        return _decodeProofCalldata(option.optionalEncodedProof);
+    }
+
+    /// @notice Helper struct for decoding proofs
+    struct ZkLoginProofTuple {
+        ZkLogin.Proof proof;
+    }
+
+    /**
+     * @notice Decode a proof from bytes
+     * @param data The encoded proof data
+     * @return proof The decoded proof
+     * @dev Uses assembly to efficiently decode the proof
+     */
+    function _decodeProofCalldata(bytes calldata data) private pure returns (ZkLogin.Proof calldata proof) {
+        ZkLoginProofTuple calldata proofTuple;
+        assembly {
+            proofTuple := data.offset
+        }
+        return proofTuple.proof;
+    }
+}
+
+/**
+ * @title ZkLoginState
+ * @notice Library for managing ZkLogin state
+ * @dev Handles account updates and signature verification
+ */
+library ZkLoginState {
+    using ZkLoginProof for ZkLogin.Proof;
+    using ZkLoginProofOption for ZkLogin.ProofOption;
+    using ZkLoginAccount for ZkLogin.Account;
+
+    /**
+     * @notice Update an account with a new proof
+     * @param self The ZkLogin state
+     * @param proof The proof to use for updating
+     * @return account The updated account
+     */
+    function updateAccount(
+        ZkLogin.State storage self,
+        ZkLogin.Proof calldata proof
+    ) internal returns (ZkLogin.Account memory account) {
+        proof.validateCalldata();
+        proof.verifyCalldata(self.jwtVerifier, self.poseidonVerifier);
+
+        account = ZkLoginAccount.fromProofCalldata(proof);
+
+        self.accounts[account.accountIdentifier] = account;
+        
+        emit ZkLoginEvents.AccountUpdated(
+            account.accountIdentifier,
+            account.ephAddress,
+            account.expBlock
+        );
+    }
+
+    /**
+     * @notice Process a signature with optional proof
+     * @param self The ZkLogin state
+     * @param accountIdentifier The identifier of the account
+     * @param signature The signature to process
+     * @param messageHash The hash of the message that was signed
+     * @return updated Whether the account was updated
+     */
+    function processSignatureCalldata(
+        ZkLogin.State storage self,
+        ZkLogin.AccountIdentifier accountIdentifier,
+        ZkLogin.Signature calldata signature,
+        bytes32 messageHash
+    ) internal returns (bool updated) {
+        ZkLogin.Account memory account = self.accounts[accountIdentifier];
+
+        (ZkLogin.Account memory newAccount, bool exists) = tryProcessProofCalldata(self, signature.proof);
+        if (exists) {
+            if (ZkLogin.AccountIdentifier.unwrap(newAccount.accountIdentifier) != ZkLogin.AccountIdentifier.unwrap(accountIdentifier)) {
+                revert ZkLoginErrors.InvalidAccountIdentifier(newAccount.accountIdentifier, accountIdentifier);
+            }
+
+            account = newAccount;
+            updated = true;
+        }
+
+        account.verifySignatureCalldata(signature, messageHash);
+    }
+
+    /**
+     * @notice Try to process a proof option
+     * @param self The ZkLogin state
+     * @param proof The proof option to process
+     * @return newAccount The updated account if the proof was processed
+     * @return exists Whether the proof was processed
+     */
+    function tryProcessProofCalldata(
+        ZkLogin.State storage self,
+        ZkLogin.ProofOption calldata proof
+    ) internal returns (ZkLogin.Account memory newAccount, bool exists) {
+        exists = proof.isSomeCalldata();
+
+        if (exists) {
+            newAccount = updateAccount(self, proof.unwrapCalldata());
+        }
+    }
+}
+
+/**
+ * @title ZkLoginProof
+ * @notice Library for handling ZkLogin proofs
+ * @dev Provides validation and verification functions for proofs
+ */
+library ZkLoginProof {
+    using ZkLoginProofParams for ZkLogin.ProofParams;
+
+    /**
+     * @notice Validate a proof
+     * @param proof The proof to validate
+     * @dev Checks that the proof parameters are valid and that the public signals match
+     */
+    function validateCalldata(
+        ZkLogin.Proof calldata proof
+    ) internal view {
+        proof.params.validateCalldata();
+
+        // TODO: Set this to specific pubSignal
+        if (proof.jwtProof.pubSignals[0] != proof.poseidonProof.pubSignals[0]) {
+            revert ZkLoginErrors.InvalidPoseidonProof();
+        }
+    }
+    
+    /**
+     * @notice Verify a proof using the verifiers
+     * @param proof The proof to verify
+     * @param jwtVerifier The JWT verifier to use
+     * @param poseidonVerifier The Poseidon verifier to use
+     * @return True if the proof is valid
+     */
+    function verifyCalldata(
+        ZkLogin.Proof calldata proof,
+        IJwtVerifier jwtVerifier,
+        IPoseidonVerifier poseidonVerifier
+    ) internal view returns (bool) {
+        if (!poseidonVerifier.verifyProof(proof.poseidonProof.a, proof.poseidonProof.b, proof.poseidonProof.c, proof.poseidonProof.pubSignals)) {
+            return false;
+        }
+        if (!jwtVerifier.verifyProof(proof.jwtProof.a, proof.jwtProof.b, proof.jwtProof.c, proof.jwtProof.pubSignals)) {
+            return false;
+        }
+
+        return true;
+    }
+}
+
+/**
+ * @title ZkLoginProofParams
+ * @notice Library for handling ZkLogin proof parameters
+ * @dev Provides validation functions for proof parameters
+ */
+library ZkLoginProofParams {
+    /**
+     * @notice Validate proof parameters
+     * @param _params The parameters to validate
+     * @dev Checks that all parameters are valid
+     */
+    function validateCalldata(
+        ZkLogin.ProofParams calldata _params
+    ) internal view {
+        ZkLogin.ProofParams memory params = _params;
+
+        if (params.addressSeed == 0) {
+            revert ZkLoginErrors.InvalidProofParamsAddressSeed(params.addressSeed);
+        }
+
+        if (bytes(params.issB64).length == 0) {
+            revert ZkLoginErrors.InvalidProofParamsIssB64(params.issB64);
+        }
+
+        if (params.issIndexInPayloadMod4 >= 4) {
+            revert ZkLoginErrors.InvalidProofParamsIssIndexInPayloadMod4(params.issIndexInPayloadMod4);
+        }
+
+        if (bytes(params.headerB64).length == 0) {
+            revert ZkLoginErrors.InvalidProofParamsHeaderB64(params.headerB64);
+        }
+
+        if (params.expBlock < uint64(block.number)) {
+            revert ZkLoginErrors.InvalidProofParamsExpBlock(params.expBlock);
+        }
+
+        if (params.modulus == 0) {
+            revert ZkLoginErrors.InvalidProofParamsModulus(params.modulus);
+        }
+    }
+}
+
+/**
+ * @title ZkLoginAccount
+ * @notice Library for handling ZkLogin accounts
+ * @dev Provides functions for creating and verifying accounts
+ */
+library ZkLoginAccount {
+    using ZkLoginECDSA for ZkLoginECDSA.Pubkey;
+
+    /**
+     * @notice Create an account from a proof
+     * @param proof The proof to use
+     * @return account The created account
+     */
+    function fromProofCalldata(
+        ZkLogin.Proof calldata proof
+    ) internal pure returns (ZkLogin.Account memory account) {
+        account.ephAddress = _addressFromProofParams(proof.params);
+        account.expBlock = proof.params.expBlock;
+        account.accountIdentifier = _accountIdentifierFromProofParams(proof.params);
+    }
+
+    /**
+     * @notice Create an account identifier from proof parameters
+     * @param params The proof parameters
+     * @return The account identifier
+     */
+    function _accountIdentifierFromProofParams(ZkLogin.ProofParams calldata params) private pure returns (ZkLogin.AccountIdentifier) {
+        return ZkLogin.AccountIdentifier.wrap(keccak256(abi.encode(params.addressSeed, params.issB64)));
+    }
+
+    /**
+     * @notice Create an address from proof parameters
+     * @param params The proof parameters
+     * @return The address
+     * @dev TODO: Implement
+     */
+    function _addressFromProofParams(ZkLogin.ProofParams calldata params) private pure returns (address) {
+        (ZkLoginECDSA.Pubkey calldata pubkey, bool ok) = ZkLoginECDSA.pubkeyFromBytesCalldata(params.ephemeralPubkey);
+        if (!ok) {
+            revert ZkLoginErrors.InvalidProofParamsEphemeralPubkey(params.ephemeralPubkey);
+        }
+        if (pubkey.isZeroCalldata()) {
+            revert ZkLoginErrors.InvalidProofParamsEphemeralPubkey(params.ephemeralPubkey);
+        }
+
+        return address(0);
+    }
+
+    /**
+     * @notice Verify a signature against an account
+     * @param account The account to verify against
+     * @param signature The signature to verify
+     * @param messageHash The hash of the message that was signed
+     * @dev Checks that the account is not expired and that the signature is valid
+     */
+    function verifySignatureCalldata(
+        ZkLogin.Account memory account,
+        ZkLogin.Signature calldata signature,
+        bytes32 messageHash
+    ) internal view {
+        if (account.expBlock < block.number) {
+            revert ZkLoginErrors.ExpiredEphAddress(account.expBlock, uint64(block.number));
+        }
+
+        address signer = ECDSA.tryRecover(messageHash, signature.ephemeralSignature);
+        if (signer == address(0)) {
+            revert ZkLoginErrors.InvalidEphemeralSignature();
+        }
+        if (signer != account.ephAddress) {
+            revert ZkLoginErrors.InvalidEphemeralSignatureSigner(account.ephAddress, signer);
+        }
+    }
+}
+
+/**
+ * @title ZkLoginECDSA
+ * @notice Library for ECDSA operations in ZkLogin
+ * @dev Provides functions for handling public keys
+ */
+library ZkLoginECDSA {
+    /// @notice Public key structure
+    struct Pubkey {
+        uint256 x;
+        uint256 y;
+    }
+
+    /**
+     * @notice Create a public key from bytes
+     * @param data The bytes to convert
+     * @return pubkey The created public key
+     * @return ok Whether the conversion was successful
+     */
+    function pubkeyFromBytesCalldata(bytes calldata data) internal pure returns (Pubkey calldata pubkey, bool ok) {
+        if (data.length != 64) {
+            assembly {
+                pubkey := 0
+                ok := 0
+            }
+        }
+
+        assembly {
+            pubkey := data.offset
+        }
+    }
+
+    /**
+     * @notice Check if a public key is zero
+     * @param pubkey The public key to check
+     * @return True if the public key is zero
+     */
+    function isZeroCalldata(Pubkey calldata pubkey) internal pure returns (bool) {
+        return pubkey.x == 0 && pubkey.y == 0;
+    }
+}
+
+/**
+ * @title IJwtVerifier
+ * @notice Interface for JWT verifiers
+ */
+interface IJwtVerifier {
+    /**
+     * @notice Verify a JWT proof
+     * @param a The first part of the proof
+     * @param b The second part of the proof
+     * @param c The third part of the proof
+     * @param input The public inputs to the proof
+     * @return r Whether the proof is valid
+     */
+    function verifyProof(
+        uint[2] memory a,
+        uint[2][2] memory b,
+        uint[2] memory c,
+        uint[1] memory input
+    ) external view returns (bool r);
+}
+
+/**
+ * @title IPoseidonVerifier
+ * @notice Interface for Poseidon verifiers
+ */
+interface IPoseidonVerifier {
+    /**
+     * @notice Verify a Poseidon proof
+     * @param a The first part of the proof
+     * @param b The second part of the proof
+     * @param c The third part of the proof
+     * @param input The public inputs to the proof
+     * @return r Whether the proof is valid
+     */
+    function verifyProof(
+        uint[2] memory a,
+        uint[2][2] memory b,
+        uint[2] memory c,
+        uint[1] memory input
+    ) external view returns (bool r);
+}
