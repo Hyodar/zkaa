@@ -6,6 +6,7 @@ import {ECDSA} from "solady/utils/ECDSA.sol";
 library ZkLoginErrors {
     error ExpiredEphAddress(uint64 expBlock, uint64 currentBlock);
     error InvalidProof();
+    error InvalidPoseidonProof();
     error InvalidAccountIdentifier(ZkLogin.AccountIdentifier newAccountIdentifier, ZkLogin.AccountIdentifier oldAccountIdentifier);
     error InvalidEphemeralSignature();
     error InvalidEphemeralSignatureSigner(address expected, address actual);
@@ -32,11 +33,9 @@ library ZkLogin {
         uint64 expBlock;
     }
 
-    struct Storage {
+    struct State {
         mapping(AccountIdentifier accountIdentifier => Account account) accounts;
-    }
 
-    struct ImmutableStorage {
         IJwtVerifier jwtVerifier;
         IPoseidonVerifier poseidonVerifier;
     }
@@ -83,15 +82,13 @@ library ZkLogin {
     }
 
     function processSignatureCalldata(
-        Storage storage self,
-        ImmutableStorage memory imm,
+        State storage self,
         AccountIdentifier accountIdentifier,
         Signature calldata signature,
         bytes32 messageHash
     ) internal returns (bool) {
-        return ZkLoginInternal.processSignatureCalldata(
+        return ZkLoginState.processSignatureCalldata(
             self,
-            imm,
             accountIdentifier,
             signature,
             messageHash
@@ -100,42 +97,48 @@ library ZkLogin {
 }
 
 library ZkLoginProofOption {
-    function isSome(ZkLogin.ProofOption calldata option) internal pure returns (bool) {
+    function isSomeCalldata(ZkLogin.ProofOption calldata option) internal pure returns (bool) {
         return option.optionalEncodedProof.length > 0;
     }
 
-    function isNone(ZkLogin.ProofOption calldata option) internal pure returns (bool) {
+    function isNoneCalldata(ZkLogin.ProofOption calldata option) internal pure returns (bool) {
         return option.optionalEncodedProof.length == 0;
     }
 
     function unwrapCalldata(ZkLogin.ProofOption calldata option) internal pure returns (ZkLogin.Proof calldata proof) {
-        if (isNone(option)) {
+        if (isNoneCalldata(option)) {
             revert ZkLoginErrors.ProofOptionUnwrapFailed();
         }
 
-        return ZkLoginInternal.decodeProofCalldata(option.optionalEncodedProof);
+        return _decodeProofCalldata(option.optionalEncodedProof);
     }
 
-    function unwrap(ZkLogin.ProofOption calldata option) internal pure returns (ZkLogin.Proof memory proof) {
-        if (isNone(option)) {
-            revert ZkLoginErrors.ProofOptionUnwrapFailed();
-        }
+    struct ZkLoginProofTuple {
+        ZkLogin.Proof proof;
+    }
 
-        return ZkLoginInternal.decodeProof(option.optionalEncodedProof);
+    function _decodeProofCalldata(bytes calldata data) private pure returns (ZkLogin.Proof calldata proof) {
+        ZkLoginProofTuple calldata proofTuple;
+        assembly {
+            proofTuple := data.offset
+        }
+        return proofTuple.proof;
     }
 }
 
-library ZkLoginInternal {
+library ZkLoginState {
+    using ZkLoginProof for ZkLogin.Proof;
     using ZkLoginProofOption for ZkLogin.ProofOption;
+    using ZkLoginAccount for ZkLogin.Account;
 
-    // Storage
-    // -----------------
     function updateAccount(
-        ZkLogin.Storage storage self,
-        ZkLogin.ImmutableStorage memory imm,
+        ZkLogin.State storage self,
         ZkLogin.Proof calldata proof
     ) internal returns (ZkLogin.Account memory account) {
-        account = validateProofCalldata(imm, proof);
+        proof.validateCalldata();
+        proof.verifyCalldata(self.jwtVerifier, self.poseidonVerifier);
+
+        account = ZkLoginAccount.fromProofCalldata(proof);
 
         self.accounts[account.accountIdentifier] = account;
         
@@ -147,15 +150,14 @@ library ZkLoginInternal {
     }
 
     function processSignatureCalldata(
-        ZkLogin.Storage storage self,
-        ZkLogin.ImmutableStorage memory imm,
+        ZkLogin.State storage self,
         ZkLogin.AccountIdentifier accountIdentifier,
         ZkLogin.Signature calldata signature,
         bytes32 messageHash
     ) internal returns (bool updated) {
         ZkLogin.Account memory account = self.accounts[accountIdentifier];
 
-        (ZkLogin.Account memory newAccount, bool exists) = tryProcessProofCalldata(self, imm, signature.proof);
+        (ZkLogin.Account memory newAccount, bool exists) = tryProcessProofCalldata(self, signature.proof);
         if (exists) {
             if (ZkLogin.AccountIdentifier.unwrap(newAccount.accountIdentifier) != ZkLogin.AccountIdentifier.unwrap(accountIdentifier)) {
                 revert ZkLoginErrors.InvalidAccountIdentifier(newAccount.accountIdentifier, accountIdentifier);
@@ -165,22 +167,112 @@ library ZkLoginInternal {
             updated = true;
         }
 
-        processEphemeralSignatureCalldata(account, signature, messageHash);
+        account.verifySignatureCalldata(signature, messageHash);
     }
 
     function tryProcessProofCalldata(
-        ZkLogin.Storage storage self,
-        ZkLogin.ImmutableStorage memory imm,
+        ZkLogin.State storage self,
         ZkLogin.ProofOption calldata proof
     ) internal returns (ZkLogin.Account memory newAccount, bool exists) {
-        exists = proof.isSome();
+        exists = proof.isSomeCalldata();
 
         if (exists) {
-            newAccount = updateAccount(self, imm, proof.unwrapCalldata());
+            newAccount = updateAccount(self, proof.unwrapCalldata());
         }
     }
+}
 
-    function processEphemeralSignatureCalldata(
+library ZkLoginProof {
+    using ZkLoginProofParams for ZkLogin.ProofParams;
+
+    function validateCalldata(
+        ZkLogin.Proof calldata proof
+    ) internal view {
+        proof.params.validateCalldata();
+
+        // TODO: Set this to specific pubSignal
+        if (proof.jwtProof.pubSignals[0] != proof.poseidonProof.pubSignals[0]) {
+            revert ZkLoginErrors.InvalidPoseidonProof();
+        }
+    }
+    
+    function verifyCalldata(
+        ZkLogin.Proof calldata proof,
+        IJwtVerifier jwtVerifier,
+        IPoseidonVerifier poseidonVerifier
+    ) internal view returns (bool) {
+        if (!poseidonVerifier.verifyProof(proof.poseidonProof.a, proof.poseidonProof.b, proof.poseidonProof.c, proof.poseidonProof.pubSignals)) {
+            return false;
+        }
+        if (!jwtVerifier.verifyProof(proof.jwtProof.a, proof.jwtProof.b, proof.jwtProof.c, proof.jwtProof.pubSignals)) {
+            return false;
+        }
+
+        return true;
+    }
+}
+
+library ZkLoginProofParams {
+    function validateCalldata(
+        ZkLogin.ProofParams calldata _params
+    ) internal view {
+        ZkLogin.ProofParams memory params = _params;
+
+        if (params.addressSeed == 0) {
+            revert ZkLoginErrors.InvalidProofParamsAddressSeed(params.addressSeed);
+        }
+
+        if (bytes(params.issB64).length == 0) {
+            revert ZkLoginErrors.InvalidProofParamsIssB64(params.issB64);
+        }
+
+        if (params.issIndexInPayloadMod4 >= 4) {
+            revert ZkLoginErrors.InvalidProofParamsIssIndexInPayloadMod4(params.issIndexInPayloadMod4);
+        }
+
+        if (bytes(params.headerB64).length == 0) {
+            revert ZkLoginErrors.InvalidProofParamsHeaderB64(params.headerB64);
+        }
+
+        if (params.expBlock < uint64(block.number)) {
+            revert ZkLoginErrors.InvalidProofParamsExpBlock(params.expBlock);
+        }
+
+        if (params.modulus == 0) {
+            revert ZkLoginErrors.InvalidProofParamsModulus(params.modulus);
+        }
+    }
+}
+
+library ZkLoginAccount {
+    using ZkLoginECDSA for ZkLoginECDSA.Pubkey;
+
+    function fromProofCalldata(
+        ZkLogin.Proof calldata proof
+    ) internal pure returns (ZkLogin.Account memory account) {
+        account.ephAddress = _addressFromProofParams(proof.params);
+        account.expBlock = proof.params.expBlock;
+        account.accountIdentifier = _accountIdentifierFromProofParams(proof.params);
+    }
+
+    function _accountIdentifierFromProofParams(ZkLogin.ProofParams calldata params) private pure returns (ZkLogin.AccountIdentifier) {
+        return ZkLogin.AccountIdentifier.wrap(keccak256(abi.encode(params.addressSeed, params.issB64)));
+    }
+
+    // TODO: Implement
+    function _addressFromProofParams(ZkLogin.ProofParams calldata params) private pure returns (address) {
+        (ZkLoginECDSA.Pubkey calldata pubkey, bool ok) = ZkLoginECDSA.pubkeyFromBytesCalldata(params.ephemeralPubkey);
+        if (!ok) {
+            revert ZkLoginErrors.InvalidProofParamsEphemeralPubkey(params.ephemeralPubkey);
+        }
+        if (pubkey.isZeroCalldata()) {
+            revert ZkLoginErrors.InvalidProofParamsEphemeralPubkey(params.ephemeralPubkey);
+        }
+
+        return address(0);
+    }
+
+    function verifySignatureCalldata(
         ZkLogin.Account memory account,
         ZkLogin.Signature calldata signature,
         bytes32 messageHash
@@ -197,122 +289,15 @@ library ZkLoginInternal {
             revert ZkLoginErrors.InvalidEphemeralSignatureSigner(account.ephAddress, signer);
         }
     }
+}
 
-    // TODO: Implement
-    function validateProofCalldata(
-        ZkLogin.ImmutableStorage memory imm,
-        ZkLogin.Proof calldata proof
-    ) internal view returns (ZkLogin.Account memory account) {
-        ZkLogin.ProofParams calldata params = proof.params;
-
-        (ECDSAPubkey calldata ecdsaPubkey, bool ok) = ecdsaPubkeyFromBytesCalldata(params.ephemeralPubkey);
-        if (!ok) {
-            revert ZkLoginErrors.InvalidProofParamsEphemeralPubkey(params.ephemeralPubkey);
-        }
-        if (isZeroCalldata(ecdsaPubkey)) {
-            revert ZkLoginErrors.InvalidProofParamsEphemeralPubkey(params.ephemeralPubkey);
-        }
-
-        if (proof.params.addressSeed == 0) {
-            revert ZkLoginErrors.InvalidProofParamsAddressSeed(proof.params.addressSeed);
-        }
-
-        if (bytes(proof.params.issB64).length == 0) {
-            revert ZkLoginErrors.InvalidProofParamsIssB64(proof.params.issB64);
-        }
-
-        if (proof.params.issIndexInPayloadMod4 >= 4) {
-            revert ZkLoginErrors.InvalidProofParamsIssIndexInPayloadMod4(proof.params.issIndexInPayloadMod4);
-        }
-
-        if (bytes(proof.params.headerB64).length == 0) {
-            revert ZkLoginErrors.InvalidProofParamsHeaderB64(proof.params.headerB64);
-        }
-
-        if (proof.params.expBlock < uint64(block.number)) {
-            revert ZkLoginErrors.InvalidProofParamsExpBlock(proof.params.expBlock);
-        }
-
-        if (proof.params.modulus == 0) {
-            revert ZkLoginErrors.InvalidProofParamsModulus(proof.params.modulus);
-        }
-
-        if (!verifyProof(imm, proof)) {
-            revert ZkLoginErrors.InvalidProof();
-        }
-
-        return accountDataFromProofCalldata(proof);
-    }
-
-    // TODO: Implement
-    function verifyProof(ZkLogin.ImmutableStorage memory imm, ZkLogin.Proof calldata proof) internal view returns (bool) {
-        // TODO: Set this to specific pubSignal
-        if (proof.jwtProof.pubSignals[0] != proof.poseidonProof.pubSignals[0]) {
-            revert ZkLoginErrors.InvalidProof();
-        }
-
-        if (!verifyPoseidonProof(imm, proof.poseidonProof)) {
-            return false;
-        }
-        if (!verifyJwtProof(imm, proof.jwtProof)) {
-            return false;
-        }
-
-        return true;
-    }
-
-    // TODO: Implement
-    function verifyPoseidonProof(ZkLogin.ImmutableStorage memory imm, ZkLogin.PoseidonProof calldata proof) internal view returns (bool) {
-        return imm.poseidonVerifier.verifyProof(proof.a, proof.b, proof.c, proof.pubSignals);
-    }
-
-    // TODO: Implement
-    function verifyJwtProof(ZkLogin.ImmutableStorage memory imm, ZkLogin.JwtProof calldata proof) internal view returns (bool) {
-        return imm.jwtVerifier.verifyProof(proof.a, proof.b, proof.c, proof.pubSignals);
-    }
-
-    // TODO: Implement
-    function accountDataFromProofCalldata(ZkLogin.Proof calldata proof) internal pure returns (ZkLogin.Account memory account) {
-        account.ephAddress = address(0);
-        account.expBlock = proof.params.expBlock;
-        account.accountIdentifier = accountIdentifierFromProofParams(proof.params);
-    }
-
-    function accountIdentifierFromProofParams(ZkLogin.ProofParams calldata params) internal pure returns (ZkLogin.AccountIdentifier) {
-        return ZkLogin.AccountIdentifier.wrap(keccak256(abi.encode(params.addressSeed, params.issB64)));
-    }
-
-    // Proof types
-    // -----------------
-    struct ZkLoginProofTuple {
-        ZkLogin.Proof proof;
-    }
-
-    function decodeProofCalldata(bytes calldata data) internal pure returns (ZkLogin.Proof calldata proof) {
-        ZkLoginInternal.ZkLoginProofTuple calldata proofTuple;
-        assembly {
-            proofTuple := data.offset
-        }
-        return proofTuple.proof;
-    }
-
-    function decodeProof(bytes memory data) internal pure returns (ZkLogin.Proof memory proof) {
-        ZkLoginInternal.ZkLoginProofTuple memory proofTuple;
-        assembly {
-            proofTuple := add(data, 0x20)
-        }
-        return proofTuple.proof;
-    }
-
-    // Utils
-    // -----------------
-
-    struct ECDSAPubkey {
+library ZkLoginECDSA {
+    struct Pubkey {
         uint256 x;
         uint256 y;
     }
 
-    function ecdsaPubkeyFromBytesCalldata(bytes calldata data) internal pure returns (ECDSAPubkey calldata pubkey, bool ok) {
+    function pubkeyFromBytesCalldata(bytes calldata data) internal pure returns (Pubkey calldata pubkey, bool ok) {
         if (data.length != 64) {
             assembly {
                 pubkey := 0
@@ -325,21 +310,7 @@ library ZkLoginInternal {
         }
     }
 
-    function ecdsaPubkeyFromBytes(bytes memory data) internal pure returns (ECDSAPubkey memory pubkey, bool ok) {
-        if (data.length != 64) {
-            return (ECDSAPubkey(0, 0), false);
-        }
-
-        assembly {
-            pubkey := add(data, 0x20)
-        }
-    }
-
-    function isZeroCalldata(ECDSAPubkey calldata pubkey) internal pure returns (bool) {
-        return pubkey.x == 0 && pubkey.y == 0;
-    }
-
-    function isZero(ECDSAPubkey memory pubkey) internal pure returns (bool) {
+    function isZeroCalldata(Pubkey calldata pubkey) internal pure returns (bool) {
         return pubkey.x == 0 && pubkey.y == 0;
     }
 }
