@@ -2,6 +2,7 @@
 pragma solidity ^0.8.13;
 
 import {ECDSA} from "solady/utils/ECDSA.sol";
+import {Base64} from "solady/utils/Base64.sol";
 import {PoseidonT3} from "./external/PoseidonT3.sol";
 
 /**
@@ -41,10 +42,16 @@ library ZkLoginErrors {
     error InvalidProofParamsModulusValue(uint256 index, uint256 value);
     /// @notice Thrown when the modulus length in proof params is invalid
     error InvalidProofParamsModulusLength(uint256 length);
+    /// @notice Thrown when the modulus doesn't match the oracle JWK
+    error InvalidProofParamsModulusMismatch();
+    /// @notice Unknown provider
+    error UnknownProvider(string issB64, string kid);
     /// @notice Thrown when unwrapping a proof option that is None
     error ProofOptionUnwrapFailed();
     /// @notice Thrown when a BN254 value is out of bounds
     error BN254ValueOutOfBounds(uint256 value);
+    /// @notice Thrown when a kid decoding fails
+    error KidDecodingFailed(string headerB64);
 }
 
 /**
@@ -82,6 +89,7 @@ library ZkLogin {
         mapping(AccountIdentifier accountIdentifier => Account account) accounts;
         IJwtVerifier jwtVerifier;
         IPoseidonVerifier poseidonVerifier;
+        IJwkOracle jwkOracle;
     }
 
     /// @notice Signature data structure
@@ -122,6 +130,7 @@ library ZkLogin {
         string headerB64;
         uint64 expBlock;
         uint256[] modulus;
+        JWTHeaderKidHint headerKidHint;
     }
 
     /// @notice Optional proof container
@@ -130,14 +139,29 @@ library ZkLogin {
     }
 
     /**
+     * @notice Hint for decoding a kid from a header
+     */
+    struct JWTHeaderKidHint {
+        string beforeKid;
+        string kid;
+        string afterKid;
+    }
+
+    /**
      * @notice Initializes the ZkLogin state
      * @param self The ZkLogin state
      * @param jwtVerifier The JWT verifier to set
      * @param poseidonVerifier The Poseidon verifier to set
      */
-    function initialize(State storage self, IJwtVerifier jwtVerifier, IPoseidonVerifier poseidonVerifier) internal {
+    function initialize(
+        State storage self,
+        IJwtVerifier jwtVerifier,
+        IPoseidonVerifier poseidonVerifier,
+        IJwkOracle jwkOracle
+    ) internal {
         self.jwtVerifier = jwtVerifier;
         self.poseidonVerifier = poseidonVerifier;
+        self.jwkOracle = jwkOracle;
     }
 
     /**
@@ -201,6 +225,24 @@ library ZkLogin {
      */
     function setPoseidonVerifier(State storage self, IPoseidonVerifier poseidonVerifier) internal {
         self.poseidonVerifier = poseidonVerifier;
+    }
+
+    /**
+     * @notice Gets the JWK oracle
+     * @param self The ZkLogin state
+     * @return The JWK oracle
+     */
+    function getJwkOracle(State storage self) internal view returns (IJwkOracle) {
+        return self.jwkOracle;
+    }
+
+    /**
+     * @notice Sets the JWK oracle
+     * @param self The ZkLogin state
+     * @param jwkOracle The JWK oracle to set
+     */
+    function setJwkOracle(State storage self, IJwkOracle jwkOracle) internal {
+        self.jwkOracle = jwkOracle;
     }
 }
 
@@ -283,7 +325,7 @@ library ZkLoginState {
         returns (ZkLogin.Account memory account)
     {
         proof.validateCalldata();
-        proof.verifyCalldata(self.jwtVerifier, self.poseidonVerifier);
+        proof.verifyCalldata(self.jwtVerifier, self.poseidonVerifier, self.jwkOracle);
 
         account = ZkLoginAccount.fromProofCalldata(proof);
 
@@ -381,11 +423,14 @@ library ZkLoginProof {
      * @param poseidonVerifier The Poseidon verifier to use
      * @return True if the proof is valid
      */
-    function verifyCalldata(ZkLogin.Proof calldata proof, IJwtVerifier jwtVerifier, IPoseidonVerifier poseidonVerifier)
-        internal
-        view
-        returns (bool)
-    {
+    function verifyCalldata(
+        ZkLogin.Proof calldata proof,
+        IJwtVerifier jwtVerifier,
+        IPoseidonVerifier poseidonVerifier,
+        IJwkOracle jwkOracle
+    ) internal view returns (bool) {
+        proof.params.verifyCalldata(jwkOracle);
+
         if (
             !poseidonVerifier.verifyProof(
                 proof.poseidonProof.a, proof.poseidonProof.b, proof.poseidonProof.c, proof.poseidonProof.pubSignals
@@ -471,6 +516,44 @@ library ZkLoginProofParams {
                 revert ZkLoginErrors.InvalidProofParamsModulusValue(i, params.modulus[i]);
             }
         }
+    }
+
+    /**
+     * @notice Verify proof parameters
+     * @param params The parameters to verify
+     * @param jwkOracle The JWK oracle to use
+     * @dev Checks that all parameters are valid
+     */
+    function verifyCalldata(ZkLogin.ProofParams calldata params, IJwkOracle jwkOracle) internal view {
+        (uint256[] memory modulus, bool found) = jwkOracle.getModulus(params.issB64, _getKid(params));
+        if (!found) {
+            revert ZkLoginErrors.UnknownProvider(params.issB64, _getKid(params));
+        }
+
+        if (modulus.length != params.modulus.length) {
+            revert ZkLoginErrors.InvalidProofParamsModulusMismatch();
+        }
+
+        for (uint256 i = 0; i < modulus.length; i++) {
+            if (modulus[i] != params.modulus[i]) {
+                revert ZkLoginErrors.InvalidProofParamsModulusMismatch();
+            }
+        }
+    }
+
+    /**
+     * @notice Get the kid from the proof parameters
+     * @param params The parameters to get the kid from
+     * @return The kid
+     */
+    function _getKid(ZkLogin.ProofParams calldata params) internal pure returns (string memory) {
+        (string memory kid, bool ok) = ZkLoginHeaderDecoding.getKid(params.headerB64, params.headerKidHint);
+
+        if (!ok) {
+            revert ZkLoginErrors.KidDecodingFailed(params.headerB64);
+        }
+
+        return kid;
     }
 }
 
@@ -619,6 +702,32 @@ library ZkLoginSecp256k1 {
         }
 
         return address(uint160(uint256(hash)));
+    }
+}
+
+/**
+ * @title ZkLoginHeaderDecoding
+ * @notice Library for decoding ZkLogin headers
+ */
+library ZkLoginHeaderDecoding {
+    /**
+     * @notice Decode a header
+     * @param headerB64 The header to decode
+     * @param hint The hint for decoding the kid
+     * @return kid The decoded kid
+     * @return ok Whether the kid was decoded successfully
+     */
+    function getKid(string calldata headerB64, ZkLogin.JWTHeaderKidHint calldata hint) internal pure returns (string memory kid, bool ok) {
+        string memory header = string(Base64.decode(headerB64));
+        string memory expectedJson = string.concat(hint.beforeKid, 'kid":"', hint.kid, '"', hint.afterKid);
+
+        ok = keccak256(bytes(header)) == keccak256(bytes(expectedJson));
+
+        if (!ok) {
+            return ("", false);
+        }
+
+        return (hint.kid, true);
     }
 }
 
@@ -781,4 +890,22 @@ interface IPoseidonVerifier {
         external
         view
         returns (bool r);
+}
+
+/**
+ * @title IJwkOracle
+ * @notice Interface for JWK oracles
+ */
+interface IJwkOracle {
+    /**
+     * @notice Get the JWk for a provider
+     * @param issB64 The issuer base64 string
+     * @param kid The key ID
+     * @return modulus The JWK `n` field encoded as a sequence of 128-bit integers
+     * @return found Whether the JWK was found
+     */
+    function getModulus(string memory issB64, string memory kid)
+        external
+        view
+        returns (uint256[] calldata modulus, bool found);
 }
