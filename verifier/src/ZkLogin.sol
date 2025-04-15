@@ -370,6 +370,9 @@ library ZkLoginProof {
  * @dev Provides validation functions for proof parameters
  */
 library ZkLoginProofParams {
+    uint256 constant MAX_ISSUER_B64_LENGTH = 224;
+    uint256 constant MAX_HEADER_B64_LENGTH = 248;
+
     /**
      * @notice Validate proof parameters
      * @param _params The parameters to validate
@@ -382,7 +385,8 @@ library ZkLoginProofParams {
             revert ZkLoginErrors.InvalidProofParamsAddressSeed(params.addressSeed);
         }
 
-        if (bytes(params.issB64).length == 0) {
+        // issB64 must be MAX_ISSUER_B64_LENGTH bytes long, padding can be present
+        if (bytes(params.issB64).length != MAX_ISSUER_B64_LENGTH) {
             revert ZkLoginErrors.InvalidProofParamsIssB64(params.issB64);
         }
 
@@ -390,7 +394,8 @@ library ZkLoginProofParams {
             revert ZkLoginErrors.InvalidProofParamsIssIndexInPayloadMod4(params.issIndexInPayloadMod4);
         }
 
-        if (bytes(params.headerB64).length == 0) {
+        // headerB64 must be MAX_HEADER_B64_LENGTH bytes long, padding can be present
+        if (bytes(params.headerB64).length != MAX_HEADER_B64_LENGTH) {
             revert ZkLoginErrors.InvalidProofParamsHeaderB64(params.headerB64);
         }
 
