@@ -130,6 +130,17 @@ library ZkLogin {
     }
 
     /**
+     * @notice Initializes the ZkLogin state
+     * @param self The ZkLogin state
+     * @param jwtVerifier The JWT verifier to set
+     * @param poseidonVerifier The Poseidon verifier to set
+     */
+    function initialize(State storage self, IJwtVerifier jwtVerifier, IPoseidonVerifier poseidonVerifier) internal {
+        self.jwtVerifier = jwtVerifier;
+        self.poseidonVerifier = poseidonVerifier;
+    }
+
+    /**
      * @notice Process a signature with optional proof
      * @param self The ZkLogin state
      * @param accountIdentifier The identifier of the account
@@ -144,6 +155,52 @@ library ZkLogin {
         bytes32 messageHash
     ) internal returns (bool) {
         return ZkLoginState.processSignatureCalldata(self, accountIdentifier, signature, messageHash);
+    }
+
+    /**
+     * @notice Gets an account from the state
+     * @param self The ZkLogin state
+     * @param accountIdentifier The identifier of the account
+     * @return The account
+     */
+    function getAccount(State storage self, AccountIdentifier accountIdentifier) internal view returns (Account storage) {
+        return self.accounts[accountIdentifier];
+    }
+
+    /**
+     * @notice Gets the JWT verifier
+     * @param self The ZkLogin state
+     * @return The JWT verifier
+     */
+    function getJwtVerifier(State storage self) internal view returns (IJwtVerifier) {
+        return self.jwtVerifier;
+    }
+
+    /**
+     * @notice Sets the JWT verifier
+     * @param self The ZkLogin state
+     * @param jwtVerifier The JWT verifier to set
+     */
+    function setJwtVerifier(State storage self, IJwtVerifier jwtVerifier) internal {
+        self.jwtVerifier = jwtVerifier;
+    }
+
+    /**
+     * @notice Gets the Poseidon verifier
+     * @param self The ZkLogin state
+     * @return The Poseidon verifier
+     */
+    function getPoseidonVerifier(State storage self) internal view returns (IPoseidonVerifier) {
+        return self.poseidonVerifier;
+    }
+
+    /**
+     * @notice Sets the Poseidon verifier
+     * @param self The ZkLogin state
+     * @param poseidonVerifier The Poseidon verifier to set
+     */
+    function setPoseidonVerifier(State storage self, IPoseidonVerifier poseidonVerifier) internal {
+        self.poseidonVerifier = poseidonVerifier;
     }
 }
 
