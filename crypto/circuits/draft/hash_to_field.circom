@@ -182,7 +182,6 @@ template ZkLoginCompatibility(maxIssuerBase64Length, maxHeaderBase64Length) {
         assert(modulus[i] < 2 ** 128);
     }
 
-    var modulusPackedLength = calculatePackedLength(16, 128, 248);
     component hashToFieldModulus = HashToField(16, 128, 248);
     for (var i = 0; i < 16; i++) {
         hashToFieldModulus.in[i] <== modulus[i];
@@ -243,21 +242,25 @@ template ZkLoginCompatibility(maxIssuerBase64Length, maxHeaderBase64Length) {
     }
 
     // Declare component array before the loop
-    component h8_i[modulusPackedLength];
-    for (var i = 0; i < modulusPackedLength; i++) {
+    component h8_i[16];
+    for (var i = 0; i < 16; i++) {
         h8_i[i] = Poseidon(2);
         h8_i[i].inputs[0] <== currentHash;
-        h8_i[i].inputs[1] <== hashToFieldModulus.packed[i];
+        h8_i[i].inputs[1] <== modulus[i];
         currentHash = h8_i[i].out;
     }
 
     expectedSimplePoseidonHash === currentHash;
 }
 
-component main { public [ expectedAllInputsHash, expectedSimplePoseidonHash ] } = ZkLoginCompatibility(224, 248);
+component main { public [
+    expectedAllInputsHash,
+    expectedSimplePoseidonHash
+] } = ZkLoginCompatibility(224, 248);
 
 /*
 INPUT = {
-    "in": []
+    "expectedAllInputsHash": "",
+    "expectedSimplePoseidonHash": ""
 }
 */
