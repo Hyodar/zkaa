@@ -18,7 +18,9 @@ library ZkLoginErrors {
     /// @notice Thrown when a Poseidon proof simple hash doesn't match
     error InvalidPoseidonProofSimpleHash(uint256 expected, uint256 actual);
     /// @notice Thrown when account identifiers don't match
-    error InvalidAccountIdentifier(ZkLogin.AccountIdentifier newAccountIdentifier, ZkLogin.AccountIdentifier oldAccountIdentifier);
+    error InvalidAccountIdentifier(
+        ZkLogin.AccountIdentifier newAccountIdentifier, ZkLogin.AccountIdentifier oldAccountIdentifier
+    );
     /// @notice Thrown when an ephemeral signature is invalid
     error InvalidEphemeralSignature();
     /// @notice Thrown when the signer of an ephemeral signature doesn't match the expected address
@@ -54,7 +56,9 @@ library ZkLoginEvents {
     /// @param accountIdentifier The identifier of the updated account
     /// @param ephAddress The ephemeral address associated with the account
     /// @param expBlock The block number when the ephemeral address expires
-    event AccountUpdated(ZkLogin.AccountIdentifier indexed accountIdentifier, address indexed ephAddress, uint64 expBlock);
+    event AccountUpdated(
+        ZkLogin.AccountIdentifier indexed accountIdentifier, address indexed ephAddress, uint64 expBlock
+    );
 }
 
 /**
@@ -85,21 +89,21 @@ library ZkLogin {
         bytes ephemeralSignature;
         ProofOption proof;
     }
-    
+
     /// @notice Poseidon proof data structure
     struct PoseidonProof {
-        uint[2] a;
-        uint[2][2] b;
-        uint[2] c;
-        uint[2] pubSignals;
+        uint256[2] a;
+        uint256[2][2] b;
+        uint256[2] c;
+        uint256[2] pubSignals;
     }
 
     /// @notice JWT proof data structure
     struct JwtProof {
-        uint[2] a;
-        uint[2][2] b;
-        uint[2] c;
-        uint[1] pubSignals;
+        uint256[2] a;
+        uint256[2][2] b;
+        uint256[2] c;
+        uint256[1] pubSignals;
     }
 
     /// @notice Combined proof data structure
@@ -139,12 +143,7 @@ library ZkLogin {
         Signature calldata signature,
         bytes32 messageHash
     ) internal returns (bool) {
-        return ZkLoginState.processSignatureCalldata(
-            self,
-            accountIdentifier,
-            signature,
-            messageHash
-        );
+        return ZkLoginState.processSignatureCalldata(self, accountIdentifier, signature, messageHash);
     }
 }
 
@@ -222,22 +221,18 @@ library ZkLoginState {
      * @param proof The proof to use for updating
      * @return account The updated account
      */
-    function updateAccount(
-        ZkLogin.State storage self,
-        ZkLogin.Proof calldata proof
-    ) internal returns (ZkLogin.Account memory account) {
+    function updateAccount(ZkLogin.State storage self, ZkLogin.Proof calldata proof)
+        internal
+        returns (ZkLogin.Account memory account)
+    {
         proof.validateCalldata();
         proof.verifyCalldata(self.jwtVerifier, self.poseidonVerifier);
 
         account = ZkLoginAccount.fromProofCalldata(proof);
 
         self.accounts[account.accountIdentifier] = account;
-        
-        emit ZkLoginEvents.AccountUpdated(
-            account.accountIdentifier,
-            account.ephAddress,
-            account.expBlock
-        );
+
+        emit ZkLoginEvents.AccountUpdated(account.accountIdentifier, account.ephAddress, account.expBlock);
     }
 
     /**
@@ -258,7 +253,10 @@ library ZkLoginState {
 
         (ZkLogin.Account memory newAccount, bool exists) = tryProcessProofCalldata(self, signature.proof);
         if (exists) {
-            if (ZkLogin.AccountIdentifier.unwrap(newAccount.accountIdentifier) != ZkLogin.AccountIdentifier.unwrap(accountIdentifier)) {
+            if (
+                ZkLogin.AccountIdentifier.unwrap(newAccount.accountIdentifier)
+                    != ZkLogin.AccountIdentifier.unwrap(accountIdentifier)
+            ) {
                 revert ZkLoginErrors.InvalidAccountIdentifier(newAccount.accountIdentifier, accountIdentifier);
             }
 
@@ -276,10 +274,10 @@ library ZkLoginState {
      * @return newAccount The updated account if the proof was processed
      * @return exists Whether the proof was processed
      */
-    function tryProcessProofCalldata(
-        ZkLogin.State storage self,
-        ZkLogin.ProofOption calldata proof
-    ) internal returns (ZkLogin.Account memory newAccount, bool exists) {
+    function tryProcessProofCalldata(ZkLogin.State storage self, ZkLogin.ProofOption calldata proof)
+        internal
+        returns (ZkLogin.Account memory newAccount, bool exists)
+    {
         exists = proof.isSomeCalldata();
 
         if (exists) {
@@ -302,14 +300,14 @@ library ZkLoginProof {
      * @param proof The proof to validate
      * @dev Checks that the proof parameters are valid and that the public signals match
      */
-    function validateCalldata(
-        ZkLogin.Proof calldata proof
-    ) internal view {
+    function validateCalldata(ZkLogin.Proof calldata proof) internal view {
         proof.params.validateCalldata();
 
         // Ensure the zkLogin poseidon hashes match
         if (proof.jwtProof.pubSignals[0] != proof.poseidonProof.pubSignals[0]) {
-            revert ZkLoginErrors.InvalidPoseidonProofZkLoginHash(proof.jwtProof.pubSignals[0], proof.poseidonProof.pubSignals[0]);
+            revert ZkLoginErrors.InvalidPoseidonProofZkLoginHash(
+                proof.jwtProof.pubSignals[0], proof.poseidonProof.pubSignals[0]
+            );
         }
 
         // Ensure the simple poseidon hash matches
@@ -318,7 +316,7 @@ library ZkLoginProof {
             revert ZkLoginErrors.InvalidPoseidonProofSimpleHash(simpleProofHash, proof.poseidonProof.pubSignals[1]);
         }
     }
-    
+
     /**
      * @notice Verify a proof using the verifiers
      * @param proof The proof to verify
@@ -326,12 +324,16 @@ library ZkLoginProof {
      * @param poseidonVerifier The Poseidon verifier to use
      * @return True if the proof is valid
      */
-    function verifyCalldata(
-        ZkLogin.Proof calldata proof,
-        IJwtVerifier jwtVerifier,
-        IPoseidonVerifier poseidonVerifier
-    ) internal view returns (bool) {
-        if (!poseidonVerifier.verifyProof(proof.poseidonProof.a, proof.poseidonProof.b, proof.poseidonProof.c, proof.poseidonProof.pubSignals)) {
+    function verifyCalldata(ZkLogin.Proof calldata proof, IJwtVerifier jwtVerifier, IPoseidonVerifier poseidonVerifier)
+        internal
+        view
+        returns (bool)
+    {
+        if (
+            !poseidonVerifier.verifyProof(
+                proof.poseidonProof.a, proof.poseidonProof.b, proof.poseidonProof.c, proof.poseidonProof.pubSignals
+            )
+        ) {
             return false;
         }
         if (!jwtVerifier.verifyProof(proof.jwtProof.a, proof.jwtProof.b, proof.jwtProof.c, proof.jwtProof.pubSignals)) {
@@ -373,9 +375,7 @@ library ZkLoginProofParams {
      * @param _params The parameters to validate
      * @dev Checks that all parameters are valid
      */
-    function validateCalldata(
-        ZkLogin.ProofParams calldata _params
-    ) internal view {
+    function validateCalldata(ZkLogin.ProofParams calldata _params) internal view {
         ZkLogin.ProofParams memory params = _params;
 
         if (params.addressSeed == 0) {
@@ -425,9 +425,7 @@ library ZkLoginAccount {
      * @param proof The proof to use
      * @return account The created account
      */
-    function fromProofCalldata(
-        ZkLogin.Proof calldata proof
-    ) internal pure returns (ZkLogin.Account memory account) {
+    function fromProofCalldata(ZkLogin.Proof calldata proof) internal pure returns (ZkLogin.Account memory account) {
         account.ephAddress = _addressFromProofParams(proof.params);
         account.expBlock = proof.params.expBlock;
         account.accountIdentifier = _accountIdentifierFromProofParams(proof.params);
@@ -438,7 +436,11 @@ library ZkLoginAccount {
      * @param params The proof parameters
      * @return The account identifier
      */
-    function _accountIdentifierFromProofParams(ZkLogin.ProofParams calldata params) private pure returns (ZkLogin.AccountIdentifier) {
+    function _accountIdentifierFromProofParams(ZkLogin.ProofParams calldata params)
+        private
+        pure
+        returns (ZkLogin.AccountIdentifier)
+    {
         return ZkLogin.AccountIdentifier.wrap(keccak256(abi.encode(params.addressSeed, params.issB64)));
     }
 
@@ -448,7 +450,8 @@ library ZkLoginAccount {
      * @return The address
      */
     function _addressFromProofParams(ZkLogin.ProofParams calldata params) private pure returns (address) {
-        (ZkLoginSecp256k1.Pubkey calldata pubkey, bool ok) = ZkLoginSecp256k1.pubkeyFromTupleCalldata(params.ephemeralPubkey);
+        (ZkLoginSecp256k1.Pubkey calldata pubkey, bool ok) =
+            ZkLoginSecp256k1.pubkeyFromTupleCalldata(params.ephemeralPubkey);
         if (!ok) {
             revert ZkLoginErrors.InvalidProofParamsEphemeralPubkey(params.ephemeralPubkey);
         }
@@ -502,7 +505,11 @@ library ZkLoginSecp256k1 {
      * @return pubkey The created public key
      * @return ok Whether the conversion was successful
      */
-    function pubkeyFromTupleCalldata(uint256[2] calldata data) internal pure returns (Pubkey calldata pubkey, bool ok) {
+    function pubkeyFromTupleCalldata(uint256[2] calldata data)
+        internal
+        pure
+        returns (Pubkey calldata pubkey, bool ok)
+    {
         assembly {
             pubkey := data
         }
@@ -689,12 +696,10 @@ interface IJwtVerifier {
      * @param input The public inputs to the proof
      * @return r Whether the proof is valid
      */
-    function verifyProof(
-        uint[2] memory a,
-        uint[2][2] memory b,
-        uint[2] memory c,
-        uint[1] memory input
-    ) external view returns (bool r);
+    function verifyProof(uint256[2] memory a, uint256[2][2] memory b, uint256[2] memory c, uint256[1] memory input)
+        external
+        view
+        returns (bool r);
 }
 
 /**
@@ -710,10 +715,8 @@ interface IPoseidonVerifier {
      * @param input The public inputs to the proof
      * @return r Whether the proof is valid
      */
-    function verifyProof(
-        uint[2] memory a,
-        uint[2][2] memory b,
-        uint[2] memory c,
-        uint[2] memory input
-    ) external view returns (bool r);
+    function verifyProof(uint256[2] memory a, uint256[2][2] memory b, uint256[2] memory c, uint256[2] memory input)
+        external
+        view
+        returns (bool r);
 }
