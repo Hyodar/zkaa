@@ -161,6 +161,12 @@ template ZkLogin(maxIssuerBase64Length, maxHeaderBase64Length) {
 
     component hashToFieldIssuerBase64 = HashToField(maxIssuerBase64Length, 8, 248)(issuerBase64);
     component hashToFieldHeaderBase64 = HashToField(maxHeaderBase64Length, 8, 248)(headerBase64);
+    
+    // ensure all modulus values are less than 2^128
+    for (var i = 0; i < 16; i++) {
+        assert(modulus[i] < 2 ** 128);
+    }
+
     component hashToFieldModulus = HashToField(16, 128, 248)(modulus);
 
     component allInputsHash = AllInputsHash();
