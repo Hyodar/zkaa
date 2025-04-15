@@ -62,6 +62,7 @@ struct InputHashOutputParams {
     index_mod_4: String,
     header_base64: String,
     modulus: String,
+    modulus_be: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -145,6 +146,9 @@ fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
     let header_f = hash_ascii_str_to_field(&zk_login_data.header_base64, MAX_HEADER_LEN)
         .map_err(|e| anyhow!("Failed to hash header base64: {}", e))?;
 
+    // Convert modulus_bytes to array of BigUints with 64 bits each
+    let modulus_bigints = modulus_bytes.chunks(8).map(|chunk| BigUint::from_bytes_be(chunk).to_string()).collect_vec();
+
     let modulus_f = hash_to_field(&[BigUint::from_bytes_be(&modulus_bytes)], 2048, PACK_WIDTH)
         .map_err(|e| anyhow!("Failed to hash modulus: {}", e))?;
 
@@ -167,6 +171,7 @@ fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
             index_mod_4: index_mod_4_f.to_string(),
             header_base64: header_f.to_string(),
             modulus: modulus_f.to_string(),
+            modulus_be: modulus_bigints,
         },
         hash: inputs_hash.to_string(),
     };
