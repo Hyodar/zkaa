@@ -56,7 +56,15 @@ template PoseidonMerkleTree(n, degree) {
         }
         out <== recursiveHasher.out; // Final output is the root of the recursive call
     }
-} 
+}
+
+// Calculates the number of packed elements needed to store n elements of inWidth bits
+// when packing them into elements of packWidth bits each.
+function calculatePackedLength(n, inWidth, packWidth) {
+    var totalBits = n * inWidth;
+    // Ceiling division to ensure we have enough packed elements
+    return (totalBits + packWidth - 1) \ packWidth;
+}
 
 // Converts n signals of inWidth bits each into a sequence of bits,
 // repacks these bits into signals of packWidth bits each (padding if needed),
@@ -68,8 +76,10 @@ template HashToField(n, inWidth, packWidth) {
     signal output out;
 
     var totalBits = n * inWidth;
-    var packedLength = (totalBits + packWidth - 1) \ packWidth; // Ceiling division
-
+    var packedLength = calculatePackedLength(n, inWidth, packWidth);
+    
+    signal output packed[packedLength];
+    
     // 1. Convert inputs to bits
     signal bits[totalBits];
     component num2Bits[n];
@@ -83,7 +93,6 @@ template HashToField(n, inWidth, packWidth) {
     }
 
     // 2. Repack bits into packWidth chunks
-    signal packed[packedLength];
     component bits2Num[packedLength];
     for (var i = 0; i < packedLength; i++) {
         bits2Num[i] = Bits2Num(packWidth);
@@ -142,32 +151,42 @@ template AllInputsHash() {
     hash <== poseidon.out;
 }
 
-template ZkLogin(maxIssuerBase64Length, maxHeaderBase64Length) {
+template ZkLoginCompatibility(maxIssuerBase64Length, maxHeaderBase64Length) {
     signal input ephemeralPublicKey1; // First part of EPK
     signal input ephemeralPublicKey2; // Second part of EPK
     signal input addressSeed;
     signal input maxEpoch;
 
     signal input issuerBase64[maxIssuerBase64Length];
-    signal input issuerBase64Length;
     signal input indexMod4;
     signal input headerBase64[maxHeaderBase64Length];
-    signal input headerBase64Length;
     signal input modulus[16];
 
-    signal input all_inputs_hash;
+    signal input expectedAllInputsHash;
+    signal input expectedSimplePoseidonHash;
 
-    // TODO: slice issuer and header
+    var issuerPackedLength = calculatePackedLength(maxIssuerBase64Length, 8, 248);
+    component hashToFieldIssuerBase64 = HashToField(maxIssuerBase64Length, 8, 248);
+    for (var i = 0; i < maxIssuerBase64Length; i++) {
+        hashToFieldIssuerBase64.in[i] <== issuerBase64[i];
+    }
 
-    component hashToFieldIssuerBase64 = HashToField(maxIssuerBase64Length, 8, 248)(issuerBase64);
-    component hashToFieldHeaderBase64 = HashToField(maxHeaderBase64Length, 8, 248)(headerBase64);
+    var headerPackedLength = calculatePackedLength(maxHeaderBase64Length, 8, 248);
+    component hashToFieldHeaderBase64 = HashToField(maxHeaderBase64Length, 8, 248);
+    for (var i = 0; i < maxHeaderBase64Length; i++) {
+        hashToFieldHeaderBase64.in[i] <== headerBase64[i];
+    }
     
     // ensure all modulus values are less than 2^128
     for (var i = 0; i < 16; i++) {
         assert(modulus[i] < 2 ** 128);
     }
 
-    component hashToFieldModulus = HashToField(16, 128, 248)(modulus);
+    var modulusPackedLength = calculatePackedLength(16, 128, 248);
+    component hashToFieldModulus = HashToField(16, 128, 248);
+    for (var i = 0; i < 16; i++) {
+        hashToFieldModulus.in[i] <== modulus[i];
+    }
 
     component allInputsHash = AllInputsHash();
     allInputsHash.ephemeralPublicKey1 <== ephemeralPublicKey1;
@@ -179,80 +198,63 @@ template ZkLogin(maxIssuerBase64Length, maxHeaderBase64Length) {
     allInputsHash.headerBase64F <== hashToFieldHeaderBase64.out;
     allInputsHash.modulusF <== hashToFieldModulus.out;
 
-    all_inputs_hash <== allInputsHash.hash;
+    expectedAllInputsHash === allInputsHash.hash;
+
+    component h1 = Poseidon(2);
+    h1.inputs[0] <== 0;
+    h1.inputs[1] <== ephemeralPublicKey1;
+
+    component h2 = Poseidon(2);
+    h2.inputs[0] <== h1.out;
+    h2.inputs[1] <== ephemeralPublicKey2;
+    
+    component h3 = Poseidon(2);
+    h3.inputs[0] <== h2.out;
+    h3.inputs[1] <== addressSeed;
+
+    component h4 = Poseidon(2);
+    h4.inputs[0] <== h3.out;
+    h4.inputs[1] <== maxEpoch;
+
+    var currentHash = h4.out;
+    
+    // Declare component arrays before the loops
+    component h5_i[issuerPackedLength];
+    for (var i = 0; i < issuerPackedLength; i++) {
+        h5_i[i] = Poseidon(2);
+        h5_i[i].inputs[0] <== currentHash;
+        h5_i[i].inputs[1] <== hashToFieldIssuerBase64.packed[i];
+        currentHash = h5_i[i].out;
+    }
+
+    component h6 = Poseidon(2);
+    h6.inputs[0] <== currentHash;
+    h6.inputs[1] <== indexMod4;
+
+    currentHash = h6.out;
+    
+    // Declare component array before the loop
+    component h7_i[headerPackedLength];
+    for (var i = 0; i < headerPackedLength; i++) {
+        h7_i[i] = Poseidon(2);
+        h7_i[i].inputs[0] <== currentHash;
+        h7_i[i].inputs[1] <== hashToFieldHeaderBase64.packed[i];
+        currentHash = h7_i[i].out;
+    }
+
+    // Declare component array before the loop
+    component h8_i[modulusPackedLength];
+    for (var i = 0; i < modulusPackedLength; i++) {
+        h8_i[i] = Poseidon(2);
+        h8_i[i].inputs[0] <== currentHash;
+        h8_i[i].inputs[1] <== hashToFieldModulus.packed[i];
+        currentHash = h8_i[i].out;
+    }
+
+    expectedSimplePoseidonHash === currentHash;
 }
 
-template ZkLoginCompatibility(maxIssuerBase64Length, maxHeaderBase64Length) {
-    signal input ephemeralPublicKey1; // First part of EPK
-    signal input ephemeralPublicKey2; // Second part of EPK
-    signal input addressSeed;
-    signal input maxEpoch;
-
-    signal input issuerBase64[maxIssuerBase64Length];
-    signal input issuerBase64Length;
-    signal input indexMod4;
-    signal input headerBase64[maxHeaderBase64Length];
-    signal input headerBase64Length;
-    signal input modulus[16];
-
-    signal input all_inputs_hash;
-    signal input simple_poseidon_hash;
-
-    // Create a cumulative Poseidon hash by hashing 2 elements at a time
-    // Start with ephemeralPublicKey1 and ephemeralPublicKey2
-    component initialHash = Poseidon(2);
-    initialHash.inputs[0] <== ephemeralPublicKey1;
-    initialHash.inputs[1] <== ephemeralPublicKey2;
-    
-    // Hash with addressSeed
-    component hashWithAddressSeed = Poseidon(2);
-    hashWithAddressSeed.inputs[0] <== initialHash.out;
-    hashWithAddressSeed.inputs[1] <== addressSeed;
-    
-    // Hash with maxEpoch
-    component hashWithMaxEpoch = Poseidon(2);
-    hashWithMaxEpoch.inputs[0] <== hashWithAddressSeed.out;
-    hashWithMaxEpoch.inputs[1] <== maxEpoch;
-    
-    // Hash with issuerBase64 (using the field representation)
-    component hashToFieldIssuerBase64 = HashToField(maxIssuerBase64Length, 8, 248);
-    for (var i = 0; i < maxIssuerBase64Length; i++) {
-        hashToFieldIssuerBase64.in[i] <== issuerBase64[i];
-    }
-    
-    component hashWithIssuerBase64 = Poseidon(2);
-    hashWithIssuerBase64.inputs[0] <== hashWithMaxEpoch.out;
-    hashWithIssuerBase64.inputs[1] <== hashToFieldIssuerBase64.out;
-    
-    // Hash with indexMod4
-    component hashWithIndexMod4 = Poseidon(2);
-    hashWithIndexMod4.inputs[0] <== hashWithIssuerBase64.out;
-    hashWithIndexMod4.inputs[1] <== indexMod4;
-    
-    // Hash with headerBase64 (using the field representation)
-    component hashToFieldHeaderBase64 = HashToField(maxHeaderBase64Length, 8, 248);
-    for (var i = 0; i < maxHeaderBase64Length; i++) {
-        hashToFieldHeaderBase64.in[i] <== headerBase64[i];
-    }
-    
-    component hashWithHeaderBase64 = Poseidon(2);
-    hashWithHeaderBase64.inputs[0] <== hashWithIndexMod4.out;
-    hashWithHeaderBase64.inputs[1] <== hashToFieldHeaderBase64.out;
-    
-    // Hash with modulus (using the field representation)
-    component hashToFieldModulus = HashToField(16, 128, 248);
-    for (var i = 0; i < 16; i++) {
-        hashToFieldModulus.in[i] <== modulus[i];
-    }
-    
-    component hashWithModulus = Poseidon(2);
-    hashWithModulus.inputs[0] <== hashWithHeaderBase64.out;
-    hashWithModulus.inputs[1] <== hashToFieldModulus.out;
-
-    simple_poseidon_hash === hashWithModulus.out;
-}
-
-component main = ZkLogin(100, 100);
+component main { public [ expectedAllInputsHash, expectedSimplePoseidonHash ] } = ZkLoginCompatibility(224, 248);
 
 /*
 INPUT = {
