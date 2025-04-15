@@ -1,20 +1,20 @@
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
+use fastcrypto::error::{FastCryptoError, FastCryptoResult};
 use fastcrypto::rsa::{Base64UrlUnpadded, Encoding};
-use fastcrypto_zkp::bn254::zk_login::{ZkLoginInputs, hash_ascii_str_to_field};
+use fastcrypto_zkp::bn254::poseidon::poseidon_merkle_tree;
 use fastcrypto_zkp::bn254::utils::split_to_two_frs;
+use fastcrypto_zkp::bn254::zk_login::Bn254Fr;
+use fastcrypto_zkp::bn254::zk_login::{hash_ascii_str_to_field, ZkLoginInputs};
 use fastcrypto_zkp::bn254::FieldElement;
 use fastcrypto_zkp::zk_login_utils::Bn254FrElement;
+use itertools::Itertools;
 use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering::{Equal, Greater, Less};
 use std::fs;
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::cmp::Ordering::{Equal, Greater, Less};
-use fastcrypto::error::{FastCryptoError, FastCryptoResult};
-use fastcrypto_zkp::bn254::poseidon::poseidon_merkle_tree;
-use fastcrypto_zkp::bn254::zk_login::Bn254Fr;
-use itertools::Itertools;
 
 // Constants from the fastcrypto library
 const MAX_HEADER_LEN: u8 = 248;
@@ -109,7 +109,7 @@ fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
     // Prepare the JSON input string for ZkLoginInputs::from_json
     let iss_base64_details_json = serde_json::to_value(&zk_login_data.iss_base64_details)
         .context("Failed to serialize iss_base64_details")?;
-    
+
     let zk_login_json_input = ZkLoginJsonInput {
         proof_points: &zk_login_data.proof_points,
         iss_base64_details: &iss_base64_details_json,
@@ -133,32 +133,37 @@ fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
 
     let (first, second) = split_to_two_frs(&extended_public_key_bytes)
         .map_err(|e| anyhow!("Failed to split ephemeral public key: {}", e))?;
-    
+
     let max_epoch_f = Bn254FrElement::from_str(&zk_login_data.max_epoch.to_string())
         .map_err(|e| anyhow!("Failed to convert max_epoch to field element: {}", e))?;
 
-    let iss_base64_f = hash_ascii_str_to_field(&zk_login_data.iss_base64_details.value, MAX_ISS_LEN_B64)
-        .map_err(|e| anyhow!("Failed to hash issuer base64: {}", e))?;
+    let iss_base64_f =
+        hash_ascii_str_to_field(&zk_login_data.iss_base64_details.value, MAX_ISS_LEN_B64)
+            .map_err(|e| anyhow!("Failed to hash issuer base64: {}", e))?;
 
-    let index_mod_4_f = Bn254FrElement::from_str(&zk_login_data.iss_base64_details.index_mod_4.to_string())
-        .map_err(|e| anyhow!("Failed to convert index_mod_4 to field element: {}", e))?;
+    let index_mod_4_f =
+        Bn254FrElement::from_str(&zk_login_data.iss_base64_details.index_mod_4.to_string())
+            .map_err(|e| anyhow!("Failed to convert index_mod_4 to field element: {}", e))?;
 
     let header_f = hash_ascii_str_to_field(&zk_login_data.header_base64, MAX_HEADER_LEN)
         .map_err(|e| anyhow!("Failed to hash header base64: {}", e))?;
 
     // Convert modulus_bytes to array of BigUints with 64 bits each
-    let modulus_bigints = modulus_bytes.chunks(8).map(|chunk| BigUint::from_bytes_be(chunk).to_string()).collect_vec();
+    let modulus_bigints = modulus_bytes
+        .chunks(8)
+        .map(|chunk| BigUint::from_bytes_be(chunk).to_string())
+        .collect_vec();
 
     let modulus_f = hash_to_field(&[BigUint::from_bytes_be(&modulus_bytes)], 2048, PACK_WIDTH)
         .map_err(|e| anyhow!("Failed to hash modulus: {}", e))?;
 
     let inputs_hash = inputs
-    .calculate_all_inputs_hash(
-        &extended_public_key_bytes,
-        &modulus_bytes,
-        zk_login_data.max_epoch,
-    )
-    .map_err(|e| anyhow!("Failed to calculate all inputs hash: {}", e))?;
+        .calculate_all_inputs_hash(
+            &extended_public_key_bytes,
+            &modulus_bytes,
+            zk_login_data.max_epoch,
+        )
+        .map_err(|e| anyhow!("Failed to calculate all inputs hash: {}", e))?;
 
     // Create a structured output
     let components = InputHashOutput {
@@ -177,8 +182,8 @@ fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
     };
 
     // Print the result as beautified JSON
-    let json_output = serde_json::to_string_pretty(&components)
-        .context("Failed to serialize output to JSON")?;
+    let json_output =
+        serde_json::to_string_pretty(&components).context("Failed to serialize output to JSON")?;
     println!("{}", json_output);
 
     Ok(())
@@ -189,7 +194,8 @@ fn poseidon_zk_login(inputs: &[Bn254Fr]) -> FastCryptoResult<Bn254Fr> {
     if inputs.is_empty() || inputs.len() > 32 {
         return Err(FastCryptoError::InputLengthWrong(inputs.len()));
     }
-    poseidon_merkle_tree(&inputs.iter().map(|x| FieldElement::from(*x)).collect_vec()).map(|x| x.into())
+    poseidon_merkle_tree(&inputs.iter().map(|x| FieldElement::from(*x)).collect_vec())
+        .map(|x| x.into())
 }
 
 // From https://github.com/MystenLabs/fastcrypto/blob/0acf0ff1a163c60e0dec1e16e4fbad4a4cf853bd/fastcrypto-zkp/src/bn254/zk_login.rs
