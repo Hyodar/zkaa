@@ -217,7 +217,7 @@ fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
 
     // Print the result as beautified JSON
     let json_output =
-        serde_json::to_string_pretty(&components).context("Failed to serialize output to JSON")?;
+        serde_json::to_string(&components).context("Failed to serialize output to JSON")?;
     println!("{}", json_output);
 
     Ok(())
