@@ -153,7 +153,7 @@ template ZkLogin(maxIssuerBase64Length, maxHeaderBase64Length) {
     signal input indexMod4;
     signal input headerBase64[maxHeaderBase64Length];
     signal input headerBase64Length;
-    signal input modulus[32];
+    signal input modulus[16];
 
     signal input all_inputs_hash;
 
@@ -161,7 +161,7 @@ template ZkLogin(maxIssuerBase64Length, maxHeaderBase64Length) {
 
     component hashToFieldIssuerBase64 = HashToField(maxIssuerBase64Length, 8, 248)(issuerBase64);
     component hashToFieldHeaderBase64 = HashToField(maxHeaderBase64Length, 8, 248)(headerBase64);
-    component hashToFieldModulus = HashToField(32, 64, 248)(modulus);
+    component hashToFieldModulus = HashToField(16, 128, 248)(modulus);
 
     component allInputsHash = AllInputsHash();
     allInputsHash.ephemeralPublicKey1 <== ephemeralPublicKey1;
@@ -187,7 +187,7 @@ template ZkLoginCompatibility(maxIssuerBase64Length, maxHeaderBase64Length) {
     signal input indexMod4;
     signal input headerBase64[maxHeaderBase64Length];
     signal input headerBase64Length;
-    signal input modulus[32];
+    signal input modulus[16];
 
     signal input all_inputs_hash;
     signal input simple_poseidon_hash;
@@ -234,8 +234,8 @@ template ZkLoginCompatibility(maxIssuerBase64Length, maxHeaderBase64Length) {
     hashWithHeaderBase64.inputs[1] <== hashToFieldHeaderBase64.out;
     
     // Hash with modulus (using the field representation)
-    component hashToFieldModulus = HashToField(32, 64, 248);
-    for (var i = 0; i < 32; i++) {
+    component hashToFieldModulus = HashToField(16, 128, 248);
+    for (var i = 0; i < 16; i++) {
         hashToFieldModulus.in[i] <== modulus[i];
     }
     

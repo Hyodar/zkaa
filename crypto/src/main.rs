@@ -148,9 +148,9 @@ fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
     let header_f = hash_ascii_str_to_field(&zk_login_data.header_base64, MAX_HEADER_LEN)
         .map_err(|e| anyhow!("Failed to hash header base64: {}", e))?;
 
-    // Convert modulus_bytes to array of BigUints with 64 bits each
+    // Convert modulus_bytes to array of BigUints with 128 bits each
     let modulus_bigints = modulus_bytes
-        .chunks(8)
+        .chunks(16)
         .map(|chunk| BigUint::from_bytes_be(chunk).to_string())
         .collect_vec();
 
