@@ -2,6 +2,7 @@
 pragma solidity ^0.8.13;
 
 import {ECDSA} from "solady/utils/ECDSA.sol";
+import {PoseidonT3} from "./external/PoseidonT3.sol";
 
 /**
  * @title ZkLoginErrors
@@ -12,8 +13,10 @@ library ZkLoginErrors {
     error ExpiredEphAddress(uint64 expBlock, uint64 currentBlock);
     /// @notice Thrown when a proof is invalid
     error InvalidProof();
-    /// @notice Thrown when a Poseidon proof is invalid
-    error InvalidPoseidonProof();
+    /// @notice Thrown when a Poseidon proof zkLogin hash doesn't match
+    error InvalidPoseidonProofZkLoginHash(uint256 expected, uint256 actual);
+    /// @notice Thrown when a Poseidon proof simple hash doesn't match
+    error InvalidPoseidonProofSimpleHash(uint256 expected, uint256 actual);
     /// @notice Thrown when account identifiers don't match
     error InvalidAccountIdentifier(ZkLogin.AccountIdentifier newAccountIdentifier, ZkLogin.AccountIdentifier oldAccountIdentifier);
     /// @notice Thrown when an ephemeral signature is invalid
@@ -21,7 +24,7 @@ library ZkLoginErrors {
     /// @notice Thrown when the signer of an ephemeral signature doesn't match the expected address
     error InvalidEphemeralSignatureSigner(address expected, address actual);
     /// @notice Thrown when the ephemeral public key in proof params is invalid
-    error InvalidProofParamsEphemeralPubkey(bytes ephemeralPubkey);
+    error InvalidProofParamsEphemeralPubkey(uint256[2] ephemeralPubkey);
     /// @notice Thrown when the address seed in proof params is invalid
     error InvalidProofParamsAddressSeed(uint256 addressSeed);
     /// @notice Thrown when the issuer base64 string in proof params is invalid
@@ -32,10 +35,14 @@ library ZkLoginErrors {
     error InvalidProofParamsHeaderB64(string headerB64);
     /// @notice Thrown when the expiration block in proof params is invalid
     error InvalidProofParamsExpBlock(uint64 expBlock);
-    /// @notice Thrown when the modulus in proof params is invalid
-    error InvalidProofParamsModulus(uint256 modulus);
+    /// @notice Thrown when the modulus value in proof params is invalid
+    error InvalidProofParamsModulusValue(uint256 index, uint256 value);
+    /// @notice Thrown when the modulus length in proof params is invalid
+    error InvalidProofParamsModulusLength(uint256 length);
     /// @notice Thrown when unwrapping a proof option that is None
     error ProofOptionUnwrapFailed();
+    /// @notice Thrown when a BN254 value is out of bounds
+    error BN254ValueOutOfBounds(uint256 value);
 }
 
 /**
@@ -84,8 +91,7 @@ library ZkLogin {
         uint[2] a;
         uint[2][2] b;
         uint[2] c;
-        // TODO: Set this to required number of pubSignals
-        uint[1] pubSignals;
+        uint[2] pubSignals;
     }
 
     /// @notice JWT proof data structure
@@ -105,13 +111,13 @@ library ZkLogin {
 
     /// @notice Parameters for a proof
     struct ProofParams {
-        bytes ephemeralPubkey;
+        uint256[2] ephemeralPubkey;
         uint256 addressSeed;
         string issB64;
         uint8 issIndexInPayloadMod4;
         string headerB64;
         uint64 expBlock;
-        uint256 modulus;
+        uint256[] modulus;
     }
 
     /// @notice Optional proof container
@@ -289,6 +295,7 @@ library ZkLoginState {
  */
 library ZkLoginProof {
     using ZkLoginProofParams for ZkLogin.ProofParams;
+    using ZkLoginHashing for ZkLoginHashing.Hasher;
 
     /**
      * @notice Validate a proof
@@ -300,9 +307,15 @@ library ZkLoginProof {
     ) internal view {
         proof.params.validateCalldata();
 
-        // TODO: Set this to specific pubSignal
+        // Ensure the zkLogin poseidon hashes match
         if (proof.jwtProof.pubSignals[0] != proof.poseidonProof.pubSignals[0]) {
-            revert ZkLoginErrors.InvalidPoseidonProof();
+            revert ZkLoginErrors.InvalidPoseidonProofZkLoginHash(proof.jwtProof.pubSignals[0], proof.poseidonProof.pubSignals[0]);
+        }
+
+        // Ensure the simple poseidon hash matches
+        uint256 simpleProofHash = _simplePoseidonHash(proof);
+        if (simpleProofHash != proof.poseidonProof.pubSignals[1]) {
+            revert ZkLoginErrors.InvalidPoseidonProofSimpleHash(simpleProofHash, proof.poseidonProof.pubSignals[1]);
         }
     }
     
@@ -326,6 +339,26 @@ library ZkLoginProof {
         }
 
         return true;
+    }
+
+    /**
+     * @notice Hash a proof
+     * @param proof The proof to hash
+     * @return The hash of the proof
+     */
+    function _simplePoseidonHash(ZkLogin.Proof calldata proof) private pure returns (uint256) {
+        ZkLoginHashing.Hasher memory hasher;
+
+        hasher.update(proof.params.ephemeralPubkey[0]);
+        hasher.update(proof.params.ephemeralPubkey[1]);
+        hasher.update(proof.params.addressSeed);
+        hasher.update(proof.params.expBlock);
+        hasher.update(ZkLoginPacking.packBytes(bytes(proof.params.issB64)));
+        hasher.update(proof.params.issIndexInPayloadMod4);
+        hasher.update(ZkLoginPacking.packBytes(bytes(proof.params.headerB64)));
+        hasher.update(proof.params.modulus);
+
+        return hasher.finalize();
     }
 }
 
@@ -365,8 +398,16 @@ library ZkLoginProofParams {
             revert ZkLoginErrors.InvalidProofParamsExpBlock(params.expBlock);
         }
 
-        if (params.modulus == 0) {
-            revert ZkLoginErrors.InvalidProofParamsModulus(params.modulus);
+        // TODO: Check if maybe we can do a larger pack here. For now keeping it at 128 bit chunks
+        if (params.modulus.length != 16) {
+            revert ZkLoginErrors.InvalidProofParamsModulusLength(params.modulus.length);
+        }
+
+        // This step is necessary to ensure sanity when hashing these values later
+        for (uint256 i = 0; i < params.modulus.length; i++) {
+            if (params.modulus[i] >= type(uint128).max) {
+                revert ZkLoginErrors.InvalidProofParamsModulusValue(i, params.modulus[i]);
+            }
         }
     }
 }
@@ -377,7 +418,7 @@ library ZkLoginProofParams {
  * @dev Provides functions for creating and verifying accounts
  */
 library ZkLoginAccount {
-    using ZkLoginECDSA for ZkLoginECDSA.Pubkey;
+    using ZkLoginSecp256k1 for ZkLoginSecp256k1.Pubkey;
 
     /**
      * @notice Create an account from a proof
@@ -405,18 +446,14 @@ library ZkLoginAccount {
      * @notice Create an address from proof parameters
      * @param params The proof parameters
      * @return The address
-     * @dev TODO: Implement
      */
     function _addressFromProofParams(ZkLogin.ProofParams calldata params) private pure returns (address) {
-        (ZkLoginECDSA.Pubkey calldata pubkey, bool ok) = ZkLoginECDSA.pubkeyFromBytesCalldata(params.ephemeralPubkey);
+        (ZkLoginSecp256k1.Pubkey calldata pubkey, bool ok) = ZkLoginSecp256k1.pubkeyFromTupleCalldata(params.ephemeralPubkey);
         if (!ok) {
             revert ZkLoginErrors.InvalidProofParamsEphemeralPubkey(params.ephemeralPubkey);
         }
-        if (pubkey.isZeroCalldata()) {
-            revert ZkLoginErrors.InvalidProofParamsEphemeralPubkey(params.ephemeralPubkey);
-        }
 
-        return address(0);
+        return ZkLoginSecp256k1.addressFromPubkey(pubkey);
     }
 
     /**
@@ -446,11 +483,13 @@ library ZkLoginAccount {
 }
 
 /**
- * @title ZkLoginECDSA
+ * @title ZkLoginSecp256k1
  * @notice Library for ECDSA operations in ZkLogin
  * @dev Provides functions for handling public keys
  */
-library ZkLoginECDSA {
+library ZkLoginSecp256k1 {
+    uint256 constant P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F;
+
     /// @notice Public key structure
     struct Pubkey {
         uint256 x;
@@ -463,26 +502,177 @@ library ZkLoginECDSA {
      * @return pubkey The created public key
      * @return ok Whether the conversion was successful
      */
-    function pubkeyFromBytesCalldata(bytes calldata data) internal pure returns (Pubkey calldata pubkey, bool ok) {
-        if (data.length != 64) {
+    function pubkeyFromTupleCalldata(uint256[2] calldata data) internal pure returns (Pubkey calldata pubkey, bool ok) {
+        assembly {
+            pubkey := data
+        }
+
+        ok = validate(pubkey);
+
+        if (!ok) {
             assembly {
                 pubkey := 0
                 ok := 0
             }
         }
+    }
 
+    /**
+     * @notice Check if a public key is on the curve
+     * @param pubkey The public key to check
+     * @return Whether the public key is on the curve
+     */
+    function validate(Pubkey memory pubkey) internal pure returns (bool) {
+        if (pubkey.x >= P || pubkey.y >= P) {
+            return false;
+        }
+
+        uint256 ySquared = mulmod(pubkey.y, pubkey.y, P);
+        uint256 xCubed = mulmod(mulmod(pubkey.x, pubkey.x, P), pubkey.x, P);
+        uint256 xCubedPlus7 = addmod(xCubed, 7, P);
+
+        return ySquared == xCubedPlus7;
+    }
+
+    /**
+     * @notice Computes the address from a public key
+     * @param pubkey The public key to compute the address from
+     * @return The address of the public key
+     */
+    function addressFromPubkey(Pubkey memory pubkey) internal pure returns (address) {
+        bytes32 hash;
+
+        /// @solidity memory-safe-assembly
         assembly {
-            pubkey := data.offset
+            mstore(0x00, pubkey)
+            mstore(0x20, add(pubkey, 0x20))
+            hash := keccak256(0x00, 0x40)
+        }
+
+        return address(uint160(uint256(hash)));
+    }
+}
+
+/**
+ * @title ZkLoginPacking
+ * @notice Library for packing and unpacking ZkLogin data
+ * @dev Provides functions for packing and unpacking ZkLogin data
+ */
+library ZkLoginPacking {
+    uint256 constant PACK_WIDTH = 248;
+
+    /**
+     * @notice Pack bytes into an array of PACK_WIDTH-bit integers
+     * @param data The bytes to pack
+     * @return packed The packed data
+     */
+    function packBytes(bytes memory data) internal pure returns (uint256[] memory packed) {
+        uint256 length = packedLength(data.length);
+        packed = new uint256[](length);
+
+        /// @solidity memory-safe-assembly
+        assembly {
+            let dataPtr := add(data, 0x20)
+            let packedPtr := add(packed, 0x20)
+            for { let i := 0 } lt(i, length) { i := add(i, 1) } {
+                mstore(packedPtr, mload(dataPtr))
+                dataPtr := add(dataPtr, PACK_WIDTH)
+                packedPtr := add(packedPtr, 0x20)
+            }
         }
     }
 
     /**
-     * @notice Check if a public key is zero
-     * @param pubkey The public key to check
-     * @return True if the public key is zero
+     * @notice Unpack an array of PACK_WIDTH-bit integers into bytes
+     * @param packed The packed data
+     * @return data The unpacked data
      */
-    function isZeroCalldata(Pubkey calldata pubkey) internal pure returns (bool) {
-        return pubkey.x == 0 && pubkey.y == 0;
+    function unpack(uint256[] memory packed, uint256 dataLength) internal pure returns (bytes memory data) {
+        data = new bytes(dataLength);
+
+        /// @solidity memory-safe-assembly
+        assembly {
+            let dataPtr := add(data, 0x20)
+            let packedPtr := add(packed, 0x20)
+            for { let i := 0 } lt(i, dataLength) { i := add(i, 1) } {
+                mstore(dataPtr, mload(packedPtr))
+                dataPtr := add(dataPtr, PACK_WIDTH)
+                packedPtr := add(packedPtr, 0x20)
+            }
+        }
+    }
+
+    /**
+     * @notice Computes the required number of integers to pack a given number of bytes
+     * @dev ceil(dataLength / PACK_WIDTH)
+     * @param dataLength The number of bytes to pack
+     * @return The required number of integers
+     */
+    function packedLength(uint256 dataLength) internal pure returns (uint256) {
+        return (dataLength + PACK_WIDTH - 1) / PACK_WIDTH;
+    }
+}
+
+library ZkLoginHashing {
+    uint256 constant BN254_MODULUS = 2 ** 254 - 2 ** 128 - 1;
+
+    struct Hasher {
+        uint256 digest;
+    }
+
+    /**
+     * @notice Updates the cumulative hash with a new value
+     * @param self The hasher
+     * @param value The new value to update with
+     */
+    function update(Hasher memory self, uint256 value) internal pure {
+        ZkLoginBN254.assertBounds(value);
+
+        self.digest = _poseidonT3(self.digest, value);
+    }
+
+    /**
+     * @notice Updates the cumulative hash with multiple values
+     * @param self The hasher
+     * @param values The values to update with
+     */
+    function update(Hasher memory self, uint256[] memory values) internal pure {
+        for (uint256 i = 0; i < values.length; i++) {
+            update(self, values[i]);
+        }
+    }
+
+    /**
+     * @notice Finalizes the hash
+     * @param self The hasher
+     * @return The final hash
+     */
+    function finalize(Hasher memory self) internal pure returns (uint256) {
+        return self.digest;
+    }
+
+    /**
+     * @notice Hashes two values using the Poseidon hash function
+     * @param a The first value
+     * @param b The second value
+     * @return The hash of the two values
+     */
+    function _poseidonT3(uint256 a, uint256 b) private pure returns (uint256) {
+        return PoseidonT3.hash([a, b]);
+    }
+}
+
+/**
+ * @title ZkLoginBN254
+ * @notice Library for BN254 utilities in ZkLogin
+ */
+library ZkLoginBN254 {
+    uint256 constant BN254_MODULUS = 2 ** 254 - 2 ** 128 - 1;
+
+    function assertBounds(uint256 value) internal pure {
+        if (value >= BN254_MODULUS) {
+            revert ZkLoginErrors.BN254ValueOutOfBounds(value);
+        }
     }
 }
 
@@ -524,6 +714,6 @@ interface IPoseidonVerifier {
         uint[2] memory a,
         uint[2][2] memory b,
         uint[2] memory c,
-        uint[1] memory input
+        uint[2] memory input
     ) external view returns (bool r);
 }
