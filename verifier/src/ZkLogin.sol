@@ -759,7 +759,7 @@ library ZkLoginHeaderDecoding {
         returns (string memory kid, bool ok)
     {
         string memory header = string(Base64.decode(headerB64));
-        string memory expectedJson = string.concat(hint.beforeKid, 'kid":"', hint.kid, '"', hint.afterKid);
+        string memory expectedJson = string.concat(hint.beforeKid, '"kid":"', hint.kid, '"', hint.afterKid);
 
         ok = keccak256(bytes(header)) == keccak256(bytes(expectedJson));
 
