@@ -772,7 +772,7 @@ library ZkLoginPacking {
 
                 // If the last chunk, mask out the remaining bytes
                 if eq(i, sub(length, 1)) {
-                    if not(eq(remainingBytes, 0)) {
+                    if gt(remainingBytes, 0) {
                         let mask := sub(shl(mul(8, remainingBytes), 1), 1)
                         packedValue := and(packedValue, mask)
                     }
