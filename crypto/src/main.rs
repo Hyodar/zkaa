@@ -197,7 +197,7 @@ fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
         &packed_iss_b64,
         index_mod_4_f,
         &packed_header_b64,
-        &packed_modulus,
+        &modulus_fs,
     )
     .map_err(|e| anyhow!("Failed to calculate simple poseidon hash: {}", e))?;
 
