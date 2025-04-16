@@ -5,9 +5,8 @@ use fastcrypto::rsa::{Base64UrlUnpadded, Encoding};
 use fastcrypto_zkp::bn254::poseidon::poseidon_merkle_tree;
 use fastcrypto_zkp::bn254::utils::split_to_two_frs;
 use fastcrypto_zkp::bn254::zk_login::Bn254Fr;
-use fastcrypto_zkp::bn254::zk_login::{hash_ascii_str_to_field, ZkLoginInputs};
+use fastcrypto_zkp::bn254::zk_login::ZkLoginInputs;
 use fastcrypto_zkp::bn254::FieldElement;
-use fastcrypto_zkp::zk_login_utils::Bn254FrElement;
 use itertools::Itertools;
 use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
@@ -16,11 +15,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-// Constants from the fastcrypto library
-const MAX_HEADER_LEN: u8 = 248;
+const MAX_HEADER_LEN: usize = 248;
 const PACK_WIDTH: u8 = 248;
-const MAX_EXT_ISS_LEN: u8 = 165;
-const MAX_ISS_LEN_B64: u8 = 4 * (1 + MAX_EXT_ISS_LEN / 3);
+const MAX_EXT_ISS_LEN: usize = 165;
+const MAX_ISS_LEN_B64: usize = 4 * (1 + MAX_EXT_ISS_LEN / 3);
+const RSA_MODULUS_BIT_LEN: u16 = 2048;
+const BYTE_BIT_LEN: u16 = 8;
 
 /// Represents the structure expected in the input zklogin.json file.
 #[derive(Debug, Deserialize)]
@@ -66,7 +66,11 @@ struct InputHashOutputParams {
     header_base64_f: String,
     header_base64_bytes: Vec<u8>,
     modulus: String,
-    modulus_be: Vec<String>,
+    modulus_fs: Vec<String>,
+    // Fields added for simple hash calculation inputs
+    packed_iss_b64: Vec<String>,
+    packed_header_b64: Vec<String>,
+    packed_modulus: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -77,7 +81,6 @@ struct InputHashOutput {
     simple_hash: String,
 }
 
-/// CLI arguments
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Cli {
@@ -87,9 +90,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Calculate the input hash for ZkLogin
     InputHash {
-        /// Path to the zklogin.json file
         zklogin_json_path: PathBuf,
     },
 }
@@ -103,73 +104,81 @@ fn main() -> Result<()> {
 }
 
 fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
-    // Read the JSON file
     let json_content = fs::read_to_string(&zklogin_json_path)
         .with_context(|| format!("Failed to read file: {:?}", zklogin_json_path))?;
-
-    // Deserialize the full JSON data
     let zk_login_data: ZkLoginData = serde_json::from_str(&json_content)
         .context("Failed to deserialize zklogin.json content")?;
 
-    // Prepare the JSON input string for ZkLoginInputs::from_json
-    let iss_base64_details_json = serde_json::to_value(&zk_login_data.iss_base64_details)
-        .context("Failed to serialize iss_base64_details")?;
-
-    let zk_login_json_input = ZkLoginJsonInput {
-        proof_points: &zk_login_data.proof_points,
-        iss_base64_details: &iss_base64_details_json,
-        header_base64: &zk_login_data.header_base64,
-    };
-    let inputs_json_string = serde_json::to_string(&zk_login_json_input)
-        .context("Failed to serialize partial JSON for ZkLoginInputs")?;
-
-    // Create ZkLoginInputs instance
-    let inputs = ZkLoginInputs::from_json(&inputs_json_string, &zk_login_data.address_seed)
-        .map_err(|e| anyhow!("Failed to create ZkLoginInputs from JSON: {}", e))?;
-
-    // Decode extendedPublicKey
-    let extended_public_key_bytes = BigUint::from_str(&zk_login_data.extended_public_key)
-        .map_err(|e| anyhow!("Failed to parse extendedPublicKey: {}", e))?
-        .to_bytes_be();
-
-    // Decode modulus
-    let modulus_bytes = Base64UrlUnpadded::decode_vec(&zk_login_data.modulus)
-        .map_err(|e| anyhow!("Failed to decode Base64URL modulus: {}", e))?;
-
-    let (first, second) = split_to_two_frs(&extended_public_key_bytes)
+    // Extended Public Key
+    let extended_public_key_biguint = BigUint::from_str(&zk_login_data.extended_public_key)
+        .map_err(|e| anyhow!("Failed to parse extendedPublicKey: {}", e))?;
+    let extended_public_key_bytes = extended_public_key_biguint.to_bytes_be();
+    let (eph_pub_key_0, eph_pub_key_1) = split_to_two_frs(&extended_public_key_bytes)
         .map_err(|e| anyhow!("Failed to split ephemeral public key: {}", e))?;
 
-    let max_epoch_f = Bn254FrElement::from_str(&zk_login_data.max_epoch.to_string())
-        .map_err(|e| anyhow!("Failed to convert max_epoch to field element: {}", e))?;
+    // Address Seed
+    let address_seed_biguint = BigUint::from_str(&zk_login_data.address_seed)
+        .map_err(|e| anyhow!("Failed to parse address seed: {}", e))?;
+    let address_seed_f = Bn254Fr::from(address_seed_biguint.clone());
 
-    // Decode issuer base64 and pad to MAX_ISS_LEN_B64
-    // Use the ASCII bytes directly without decoding
-    let mut iss_base64_bytes = zk_login_data.iss_base64_details.value.as_bytes().to_vec();
-    iss_base64_bytes.resize(MAX_ISS_LEN_B64 as usize, 0);
+    // Max Epoch
+    let max_epoch_f: Bn254Fr = zk_login_data.max_epoch.into();
 
-    let iss_base64_f =
-        hash_ascii_str_to_field(&zk_login_data.iss_base64_details.value, MAX_ISS_LEN_B64)
-            .map_err(|e| anyhow!("Failed to hash issuer base64: {}", e))?;
-
-    let index_mod_4_f =
-        Bn254FrElement::from_str(&zk_login_data.iss_base64_details.index_mod_4.to_string())
-            .map_err(|e| anyhow!("Failed to convert index_mod_4 to field element: {}", e))?;
-
-    // Decode header base64 and pad to MAX_HEADER_LEN
-    let mut header_base64_bytes = zk_login_data.header_base64.as_bytes().to_vec();
-    header_base64_bytes.resize(MAX_HEADER_LEN as usize, 0);
-
-    let header_f = hash_ascii_str_to_field(&zk_login_data.header_base64, MAX_HEADER_LEN)
-        .map_err(|e| anyhow!("Failed to hash header base64: {}", e))?;
-
-    // Convert modulus_bytes to array of BigUints with 128 bits each
-    let modulus_bigints = modulus_bytes
-        .chunks(16)
-        .map(|chunk| BigUint::from_bytes_be(chunk).to_string())
+    // Issuer Base64
+    let iss_base64_bytes =
+        pad_string_bytes(&zk_login_data.iss_base64_details.value, MAX_ISS_LEN_B64);
+    let iss_base64_biguints = iss_base64_bytes
+        .iter()
+        .map(|b| BigUint::from(*b))
         .collect_vec();
+    let iss_base64_f = hash_to_field(
+        &iss_base64_biguints.as_slice(),
+        BYTE_BIT_LEN,
+        MAX_ISS_LEN_B64 as u8,
+    )
+    .map_err(|e| anyhow!("Failed to hash issuer base64: {}", e))?;
+    let packed_iss_b64 = convert_base_bytes(&iss_base64_bytes, PACK_WIDTH)?;
 
-    let modulus_f = hash_to_field(&[BigUint::from_bytes_be(&modulus_bytes)], 2048, PACK_WIDTH)
+    // Index Mod 4
+    let index_mod_4 = zk_login_data.iss_base64_details.index_mod_4;
+    let index_mod_4_f: Bn254Fr = index_mod_4.into();
+
+    // Header Base64
+    let header_base64_bytes = pad_string_bytes(&zk_login_data.header_base64, MAX_HEADER_LEN);
+    let header_base64_biguints = header_base64_bytes
+        .iter()
+        .map(|b| BigUint::from(*b))
+        .collect_vec();
+    let header_f = hash_to_field(
+        &header_base64_biguints.as_slice(),
+        BYTE_BIT_LEN,
+        MAX_HEADER_LEN as u8,
+    )
+    .map_err(|e| anyhow!("Failed to hash header base64: {}", e))?;
+    let packed_header_b64 = convert_base_bytes(&header_base64_bytes, PACK_WIDTH)?;
+
+    // Modulus
+    let modulus_bytes = decode_base64url(&zk_login_data.modulus)?;
+    let modulus_biguint = BigUint::from_bytes_be(&modulus_bytes);
+    let modulus_f = hash_to_field(&[modulus_biguint.clone()], RSA_MODULUS_BIT_LEN, PACK_WIDTH)
         .map_err(|e| anyhow!("Failed to hash modulus: {}", e))?;
+    let modulus_fs = convert_base(&[modulus_biguint.clone()], RSA_MODULUS_BIT_LEN, 128)?;
+    let packed_modulus = convert_base(&[modulus_biguint.clone()], RSA_MODULUS_BIT_LEN, PACK_WIDTH)?; // Assuming 128-bit chunks for packing
+
+    // Fastcrypto ZkLoginInputs Hash
+    let inputs = {
+        let iss_base64_details_json = serde_json::to_value(&zk_login_data.iss_base64_details)
+            .context("Failed to serialize iss_base64_details")?;
+        let zk_login_json_input = ZkLoginJsonInput {
+            proof_points: &zk_login_data.proof_points,
+            iss_base64_details: &iss_base64_details_json,
+            header_base64: &zk_login_data.header_base64,
+        };
+        let inputs_json_string = serde_json::to_string(&zk_login_json_input)
+            .context("Failed to serialize partial JSON for ZkLoginInputs")?;
+        ZkLoginInputs::from_json(&inputs_json_string, &zk_login_data.address_seed)
+            .map_err(|e| anyhow!("Failed to create ZkLoginInputs from JSON: {}", e))?
+    };
 
     let inputs_hash = inputs
         .calculate_all_inputs_hash(
@@ -179,48 +188,75 @@ fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
         )
         .map_err(|e| anyhow!("Failed to calculate all inputs hash: {}", e))?;
 
+    // Simple Poseidon Hash (using pre-computed values)
     let inputs_hash_simple = calculate_simple_poseidon_hash(
-        &[BigUint::from(first), BigUint::from(second)],
-        &BigUint::from_str(&zk_login_data.address_seed).unwrap(),
-        zk_login_data.max_epoch,
-        &iss_base64_bytes,
-        zk_login_data.iss_base64_details.index_mod_4,
-        &header_base64_bytes,
-        modulus_bytes
-            .chunks(16)
-            .map(|chunk| BigUint::from_bytes_be(chunk))
-            .collect_vec()
-            .as_slice(),
+        eph_pub_key_0,
+        eph_pub_key_1,
+        address_seed_f,
+        max_epoch_f,
+        &packed_iss_b64,
+        index_mod_4_f,
+        &packed_header_b64,
+        &packed_modulus,
     )
     .map_err(|e| anyhow!("Failed to calculate simple poseidon hash: {}", e))?;
 
-    // Create a structured output
     let components = InputHashOutput {
         params: InputHashOutputParams {
-            ephemeral_public_key_1: first.to_string(),
-            ephemeral_public_key_2: second.to_string(),
+            ephemeral_public_key_1: fr_to_string(&eph_pub_key_0),
+            ephemeral_public_key_2: fr_to_string(&eph_pub_key_1),
             address_seed: zk_login_data.address_seed.clone(),
-            max_epoch: max_epoch_f.to_string(),
+            max_epoch: fr_to_string(&max_epoch_f),
             issuer_base64: zk_login_data.iss_base64_details.value.clone(),
-            issuer_base64_bytes: iss_base64_bytes,
-            issuer_base64_f: iss_base64_f.to_string(),
-            index_mod_4: index_mod_4_f.to_string(),
+            issuer_base64_bytes: iss_base64_bytes, // Keep original bytes for output if needed
+            issuer_base64_f: fr_to_string(&iss_base64_f),
+            index_mod_4: fr_to_string(&index_mod_4_f),
             header_base64: zk_login_data.header_base64.clone(),
-            header_base64_bytes: header_base64_bytes,
-            header_base64_f: header_f.to_string(),
-            modulus: modulus_f.to_string(),
-            modulus_be: modulus_bigints,
+            header_base64_bytes: header_base64_bytes, // Keep original bytes for output if needed
+            header_base64_f: fr_to_string(&header_f),
+            modulus: fr_to_string(&modulus_f),
+            modulus_fs: modulus_fs.iter().map(|b| fr_to_string(b)).collect(),
+            packed_iss_b64: packed_iss_b64.iter().map(|f| fr_to_string(f)).collect(),
+            packed_header_b64: packed_header_b64.iter().map(|f| fr_to_string(f)).collect(),
+            packed_modulus: packed_modulus.iter().map(|f| fr_to_string(f)).collect(),
         },
         simple_hash: inputs_hash_simple.to_string(),
         hash: inputs_hash.to_string(),
     };
 
-    // Print the result as beautified JSON
     let json_output =
         serde_json::to_string(&components).context("Failed to serialize output to JSON")?;
     println!("{}", json_output);
 
     Ok(())
+}
+
+/// Stringifies a Bn254Fr field element.
+fn fr_to_string(fr: &Bn254Fr) -> String {
+    let mut string = fr.to_string();
+    if string == "" {
+        string = "0".to_string();
+    }
+    string
+}
+
+/// Decodes a Base64UrlUnpadded string into bytes.
+fn decode_base64url(encoded: &str) -> Result<Vec<u8>> {
+    Base64UrlUnpadded::decode_vec(encoded)
+        .map_err(|e| anyhow!("Failed to decode Base64URL string '{}': {}", encoded, e))
+}
+
+/// Pads a string with null bytes to the right to reach a specific length.
+fn pad_string_bytes(s: &str, len: usize) -> Vec<u8> {
+    let mut bytes = s.as_bytes().to_vec();
+    bytes.resize(len, 0);
+    bytes
+}
+
+/// Converts a byte slice into packed field elements.
+fn convert_base_bytes(bytes: &[u8], pack_width: u8) -> FastCryptoResult<Vec<Bn254Fr>> {
+    let biguints = bytes.iter().map(|b| BigUint::from(*b)).collect_vec();
+    convert_base(&biguints, BYTE_BIT_LEN, pack_width)
 }
 
 /// Implements the simple Poseidon hash as defined in the ZkLogin system
@@ -237,32 +273,18 @@ impl SimpleHasher {
         }
     }
 
-    /// Updates the cumulative hash with a new value
+    /// Updates the cumulative hash with a new field element value
     /// Equivalent to the `update` function in ZkLoginHashing
-    pub fn update(&mut self, value: &BigUint) -> FastCryptoResult<()> {
-        // Ensure value is within BN254 field bounds
-        let bn254_modulus = BigUint::parse_bytes(
-            b"21888242871839275222246405745257275088548364400416034343698204186575808495617",
-            10,
-        )
-        .unwrap();
-        if value >= &bn254_modulus {
-            return Err(FastCryptoError::InvalidInput);
-        }
-
-        // Convert BigUint to Bn254Fr
-        let value_fr = Bn254Fr::from(value.clone());
-
+    pub fn update(&mut self, value_fr: Bn254Fr) -> FastCryptoResult<()> {
         // Update digest using Poseidon hash (equivalent to _poseidonT3)
         self.digest = poseidon_zk_login(&[self.digest, value_fr])?;
-
         Ok(())
     }
 
-    /// Updates the cumulative hash with multiple values
-    pub fn update_multiple(&mut self, values: &[BigUint]) -> FastCryptoResult<()> {
+    /// Updates the cumulative hash with multiple field element values
+    pub fn update_multiple(&mut self, values: &[Bn254Fr]) -> FastCryptoResult<()> {
         for value in values {
-            self.update(value)?;
+            self.update(*value)?; // Pass Bn254Fr directly
         }
         Ok(())
     }
@@ -271,70 +293,31 @@ impl SimpleHasher {
     pub fn finalize(&self) -> Bn254Fr {
         self.digest
     }
-
-    pub fn current_hash(&self) -> Bn254Fr {
-        self.digest
-    }
 }
 
-/// Calculates the simple Poseidon hash as implemented in ZkLogin.sol
+/// Calculates the simple Poseidon hash using pre-computed field elements and packed values.
 /// This matches the _simplePoseidonHash function in ZkLoginProof
 pub fn calculate_simple_poseidon_hash(
-    ephemeral_pubkey: &[BigUint; 2],
-    address_seed: &BigUint,
-    exp_block: u64,
-    iss_b64: &[u8],
-    iss_index_in_payload_mod4: u8,
-    header_b64: &[u8],
-    modulus: &[BigUint],
+    ephemeral_pubkey_0: Bn254Fr,
+    ephemeral_pubkey_1: Bn254Fr,
+    address_seed: Bn254Fr,
+    exp_block: Bn254Fr,
+    packed_iss_b64: &[Bn254Fr],
+    iss_index_in_payload_mod4: Bn254Fr,
+    packed_header_b64: &[Bn254Fr],
+    packed_modulus: &[Bn254Fr],
 ) -> FastCryptoResult<Bn254Fr> {
     let mut hasher = SimpleHasher::new();
 
-    // Update with ephemeral public key components
-    hasher.update(&ephemeral_pubkey[0])?;
-    hasher.update(&ephemeral_pubkey[1])?;
-
-    // Update with address seed
+    hasher.update(ephemeral_pubkey_0)?;
+    hasher.update(ephemeral_pubkey_1)?;
     hasher.update(address_seed)?;
+    hasher.update(exp_block)?;
+    hasher.update_multiple(packed_iss_b64)?;
+    hasher.update(iss_index_in_payload_mod4)?;
+    hasher.update_multiple(packed_header_b64)?;
+    hasher.update_multiple(packed_modulus)?;
 
-    // Update with expiration block
-    hasher.update(&BigUint::from(exp_block))?;
-
-    // Update with packed issuer base64
-    let packed_iss = convert_base(
-        iss_b64
-            .into_iter()
-            .map(|b| BigUint::from(*b))
-            .collect_vec()
-            .as_slice(),
-        8,
-        PACK_WIDTH,
-    )?;
-    for value in packed_iss {
-        hasher.update(&BigUint::from(value))?;
-    }
-
-    // Update with issuer index mod 4
-    hasher.update(&BigUint::from(iss_index_in_payload_mod4))?;
-
-    // Update with packed header base64
-    let packed_header = convert_base(
-        header_b64
-            .into_iter()
-            .map(|b| BigUint::from(*b))
-            .collect_vec()
-            .as_slice(),
-        8,
-        PACK_WIDTH,
-    )?;
-    for value in packed_header {
-        hasher.update(&BigUint::from(value))?;
-    }
-
-    // Update with modulus values
-    hasher.update_multiple(modulus)?;
-
-    // Return the final hash
     Ok(hasher.finalize())
 }
 
