@@ -52,6 +52,10 @@ library ZkLoginErrors {
     error BN254ValueOutOfBounds(uint256 value);
     /// @notice Thrown when a kid decoding fails
     error KidDecodingFailed(string headerB64);
+    /// @notice Thrown when the JWT proof verification fails
+    error JwtProofVerificationFailed(bytes reason);
+    /// @notice Thrown when the Poseidon proof verification fails
+    error PoseidonProofVerificationFailed(bytes reason);
 }
 
 /**
@@ -435,14 +439,10 @@ library ZkLoginProof {
     ) internal view returns (bool) {
         proof.params.verifyCalldata(jwkOracle);
 
-        if (
-            !poseidonVerifier.verifyProof(
-                proof.poseidonProof.a, proof.poseidonProof.b, proof.poseidonProof.c, proof.poseidonProof.pubSignals
-            )
-        ) {
+        if (!_verifyPoseidonProof(proof.poseidonProof, poseidonVerifier)) {
             return false;
         }
-        if (!jwtVerifier.verifyProof(proof.jwtProof.a, proof.jwtProof.b, proof.jwtProof.c, proof.jwtProof.pubSignals)) {
+        if (!_verifyJwtProof(proof.jwtProof, jwtVerifier)) {
             return false;
         }
 
@@ -467,6 +467,38 @@ library ZkLoginProof {
         hasher.update(proof.params.modulus);
 
         return hasher.finalize();
+    }
+
+    /**
+     * @notice Verify a JWT proof
+     * @param proof The proof to verify
+     * @param jwtVerifier The JWT verifier to use
+     * @return True if the proof is valid
+     */
+    function _verifyJwtProof(ZkLogin.JwtProof calldata proof, IJwtVerifier jwtVerifier) internal view returns (bool) {
+        try jwtVerifier.verifyProof(proof.a, proof.b, proof.c, proof.pubSignals) returns (bool success) {
+            return success;
+        } catch (bytes memory reason) {
+            revert ZkLoginErrors.JwtProofVerificationFailed(reason);
+        }
+    }
+
+    /**
+     * @notice Verify a Poseidon proof
+     * @param proof The proof to verify
+     * @param poseidonVerifier The Poseidon verifier to use
+     * @return True if the proof is valid
+     */
+    function _verifyPoseidonProof(ZkLogin.PoseidonProof calldata proof, IPoseidonVerifier poseidonVerifier)
+        internal
+        view
+        returns (bool)
+    {
+        try poseidonVerifier.verifyProof(proof.a, proof.b, proof.c, proof.pubSignals) returns (bool success) {
+            return success;
+        } catch (bytes memory reason) {
+            revert ZkLoginErrors.PoseidonProofVerificationFailed(reason);
+        }
     }
 }
 
