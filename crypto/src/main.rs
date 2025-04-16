@@ -207,11 +207,11 @@ fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
             ephemeral_public_key_2: fr_to_string(&eph_pub_key_1),
             address_seed: zk_login_data.address_seed.clone(),
             max_epoch: fr_to_string(&max_epoch_f),
-            issuer_base64: zk_login_data.iss_base64_details.value.clone(),
+            issuer_base64: format!("{}{}", zk_login_data.iss_base64_details.value.clone(), "\x00".repeat(MAX_ISS_LEN_B64 - zk_login_data.iss_base64_details.value.len())),
             issuer_base64_bytes: iss_base64_bytes, // Keep original bytes for output if needed
             issuer_base64_f: fr_to_string(&iss_base64_f),
             index_mod_4: fr_to_string(&index_mod_4_f),
-            header_base64: zk_login_data.header_base64.clone(),
+            header_base64: format!("{}{}", zk_login_data.header_base64.clone(), "\x00".repeat(MAX_HEADER_LEN - zk_login_data.header_base64.len())),
             header_base64_bytes: header_base64_bytes, // Keep original bytes for output if needed
             header_base64_f: fr_to_string(&header_f),
             modulus: fr_to_string(&modulus_f),
