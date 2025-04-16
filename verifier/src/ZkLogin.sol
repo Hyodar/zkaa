@@ -738,6 +738,7 @@ library ZkLoginHeaderDecoding {
  */
 library ZkLoginPacking {
     uint256 constant PACK_WIDTH = 248;
+    uint256 constant PACK_WIDTH_BYTES = PACK_WIDTH / 8;
 
     /**
      * @notice Pack bytes into an array of PACK_WIDTH-bit integers
@@ -787,7 +788,7 @@ library ZkLoginPacking {
      * @return The required number of integers
      */
     function packedLength(uint256 dataLength) internal pure returns (uint256) {
-        return (dataLength + PACK_WIDTH - 1) / PACK_WIDTH;
+        return (dataLength + PACK_WIDTH_BYTES - 1) / PACK_WIDTH_BYTES;
     }
 }
 
