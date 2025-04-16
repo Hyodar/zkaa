@@ -130,7 +130,7 @@ library ZkLogin {
         string headerB64;
         uint64 expBlock;
         uint256[] modulus;
-        JWTHeaderKidHint headerKidHint;
+        JwtHeaderKidHint headerKidHint;
     }
 
     /// @notice Optional proof container
@@ -141,7 +141,7 @@ library ZkLogin {
     /**
      * @notice Hint for decoding a kid from a header
      */
-    struct JWTHeaderKidHint {
+    struct JwtHeaderKidHint {
         string beforeKid;
         string kid;
         string afterKid;
@@ -721,7 +721,7 @@ library ZkLoginHeaderDecoding {
      * @return kid The decoded kid
      * @return ok Whether the kid was decoded successfully
      */
-    function getKid(string calldata headerB64, ZkLogin.JWTHeaderKidHint calldata hint)
+    function getKid(string calldata headerB64, ZkLogin.JwtHeaderKidHint calldata hint)
         internal
         pure
         returns (string memory kid, bool ok)
