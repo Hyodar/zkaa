@@ -778,26 +778,6 @@ library ZkLoginPacking {
     }
 
     /**
-     * @notice Unpack an array of PACK_WIDTH-bit integers into bytes
-     * @param packed The packed data
-     * @return data The unpacked data
-     */
-    function unpack(uint256[] memory packed, uint256 dataLength) internal pure returns (bytes memory data) {
-        data = new bytes(dataLength);
-
-        /// @solidity memory-safe-assembly
-        assembly {
-            let dataPtr := add(data, 0x20)
-            let packedPtr := add(packed, 0x20)
-            for { let i := 0 } lt(i, dataLength) { i := add(i, 1) } {
-                mstore(dataPtr, mload(packedPtr))
-                dataPtr := add(dataPtr, PACK_WIDTH)
-                packedPtr := add(packedPtr, 0x20)
-            }
-        }
-    }
-
-    /**
      * @notice Computes the required number of integers to pack a given number of bytes
      * @dev ceil(dataLength / PACK_WIDTH)
      * @param dataLength The number of bytes to pack
