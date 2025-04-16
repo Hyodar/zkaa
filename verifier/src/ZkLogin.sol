@@ -12,8 +12,10 @@ import {PoseidonT3} from "./external/PoseidonT3.sol";
 library ZkLoginErrors {
     /// @notice Thrown when an ephemeral address has expired
     error ExpiredEphAddress(uint64 expBlock, uint64 currentBlock);
-    /// @notice Thrown when a proof is invalid
-    error InvalidProof();
+    /// @notice Thrown when a JWT proof verification fails
+    error InvalidJwtProof();
+    /// @notice Thrown when a Poseidon proof verification fails
+    error InvalidPoseidonProof();
     /// @notice Thrown when a Poseidon proof zkLogin hash doesn't match
     error InvalidPoseidonProofZkLoginHash(uint256 expected, uint256 actual);
     /// @notice Thrown when a Poseidon proof simple hash doesn't match
@@ -429,24 +431,21 @@ library ZkLoginProof {
      * @param proof The proof to verify
      * @param jwtVerifier The JWT verifier to use
      * @param poseidonVerifier The Poseidon verifier to use
-     * @return True if the proof is valid
      */
     function verifyCalldata(
         ZkLogin.Proof calldata proof,
         IJwtVerifier jwtVerifier,
         IPoseidonVerifier poseidonVerifier,
         IJwkOracle jwkOracle
-    ) internal view returns (bool) {
+    ) internal view {
         proof.params.verifyCalldata(jwkOracle);
 
         if (!_verifyPoseidonProof(proof.poseidonProof, poseidonVerifier)) {
-            return false;
+            revert ZkLoginErrors.InvalidPoseidonProof();
         }
         if (!_verifyJwtProof(proof.jwtProof, jwtVerifier)) {
-            return false;
+            revert ZkLoginErrors.InvalidJwtProof();
         }
-
-        return true;
     }
 
     /**
