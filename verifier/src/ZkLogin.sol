@@ -738,7 +738,7 @@ library ZkLoginHeaderDecoding {
  */
 library ZkLoginPacking {
     uint256 constant PACK_WIDTH = 248;
-    uint256 constant PACK_WIDTH_BYTES = PACK_WIDTH / 8;
+    uint256 constant PACK_WIDTH_BYTES = 31;
 
     /**
      * @notice Pack bytes into an array of PACK_WIDTH-bit integers
@@ -752,11 +752,27 @@ library ZkLoginPacking {
         /// @solidity memory-safe-assembly
         assembly {
             let dataPtr := add(data, 0x20)
-            let packedPtr := add(packed, 0x20)
+            let packedReversePtr := add(packed, mul(length, 0x20))
+
+            let chunkEnd := add(dataPtr, mload(data))
+            let remainingBytes := mod(mload(data), PACK_WIDTH_BYTES)
+
             for { let i := 0 } lt(i, length) { i := add(i, 1) } {
-                mstore(packedPtr, mload(dataPtr))
-                dataPtr := add(dataPtr, PACK_WIDTH)
-                packedPtr := add(packedPtr, 0x20)
+                let chunkStart := sub(chunkEnd, PACK_WIDTH_BYTES)
+                let chunk := mload(chunkStart)
+                let packedValue := shr(8, chunk)
+
+                // If the last chunk, mask out the remaining bytes
+                if eq(i, sub(length, 1)) {
+                    if not(eq(remainingBytes, 0)) {
+                        let mask := sub(shl(mul(8, remainingBytes), 1), 1)
+                        packedValue := and(packedValue, mask)
+                    }
+                }
+
+                mstore(packedReversePtr, packedValue)
+                packedReversePtr := sub(packedReversePtr, 0x20)
+                chunkEnd := chunkStart
             }
         }
     }
