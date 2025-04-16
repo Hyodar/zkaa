@@ -187,7 +187,11 @@ library ZkLogin {
      * @param accountIdentifier The identifier of the account
      * @return The account
      */
-    function getAccount(State storage self, AccountIdentifier accountIdentifier) internal view returns (Account storage) {
+    function getAccount(State storage self, AccountIdentifier accountIdentifier)
+        internal
+        view
+        returns (Account storage)
+    {
         return self.accounts[accountIdentifier];
     }
 
@@ -717,7 +721,11 @@ library ZkLoginHeaderDecoding {
      * @return kid The decoded kid
      * @return ok Whether the kid was decoded successfully
      */
-    function getKid(string calldata headerB64, ZkLogin.JWTHeaderKidHint calldata hint) internal pure returns (string memory kid, bool ok) {
+    function getKid(string calldata headerB64, ZkLogin.JWTHeaderKidHint calldata hint)
+        internal
+        pure
+        returns (string memory kid, bool ok)
+    {
         string memory header = string(Base64.decode(headerB64));
         string memory expectedJson = string.concat(hint.beforeKid, 'kid":"', hint.kid, '"', hint.afterKid);
 
