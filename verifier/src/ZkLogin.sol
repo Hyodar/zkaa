@@ -176,10 +176,7 @@ library ZkLogin {
      * @param proof The proof to use for updating
      * @return account The updated account
      */
-    function updateAccount(State storage self, Proof calldata proof)
-        internal
-        returns (Account memory account)
-    {
+    function updateAccount(State storage self, Proof calldata proof) internal returns (Account memory account) {
         return ZkLoginState.updateAccount(self, proof);
     }
 
