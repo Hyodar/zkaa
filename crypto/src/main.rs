@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
+use colored::*;
 use fastcrypto::error::{FastCryptoError, FastCryptoResult};
 use fastcrypto::rsa::{Base64UrlUnpadded, Encoding};
 use fastcrypto_zkp::bn254::poseidon::poseidon_merkle_tree;
@@ -51,32 +52,18 @@ struct ZkLoginJsonInput<'a> {
     header_base64: &'a str,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct InputHashOutputParams {
-    ephemeral_public_key_1: String,
-    ephemeral_public_key_2: String,
-    address_seed: String,
-    max_epoch: String,
-    issuer_base64: String,
-    issuer_base64_f: String,
-    issuer_base64_bytes: Vec<u8>,
-    index_mod_4: String,
-    header_base64: String,
-    header_base64_f: String,
-    header_base64_bytes: Vec<u8>,
-    modulus: String,
-    modulus_fs: Vec<String>,
-    // Fields added for simple hash calculation inputs
-    packed_iss_b64: Vec<String>,
-    packed_header_b64: Vec<String>,
-    packed_modulus: Vec<String>,
-}
-
+/// Represents the final output structure (flat).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InputHashOutput {
-    params: InputHashOutputParams,
+    ephemeral_public_key_1: String,
+    ephemeral_public_key_2: String,
+    address_seed: String, // Keep original string representation
+    max_epoch: String,
+    issuer_base64: String, // Padded original string
+    index_mod_4: String,
+    header_base64: String, // Padded original string
+    modulus: Vec<String>,  // 128-bit packed modulus Fr elements
     hash: String,
     simple_hash: String,
 }
@@ -92,6 +79,8 @@ struct Cli {
 enum Commands {
     InputHash {
         zklogin_json_path: PathBuf,
+        #[arg(long)]
+        debug: bool,
     },
 }
 
@@ -99,15 +88,22 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::InputHash { zklogin_json_path } => calculate_input_hash(zklogin_json_path),
+        Commands::InputHash {
+            zklogin_json_path,
+            debug,
+        } => calculate_input_hash(zklogin_json_path, debug),
     }
 }
 
-fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
+fn calculate_input_hash(zklogin_json_path: PathBuf, debug_mode: bool) -> Result<()> {
     let json_content = fs::read_to_string(&zklogin_json_path)
         .with_context(|| format!("Failed to read file: {:?}", zklogin_json_path))?;
     let zk_login_data: ZkLoginData = serde_json::from_str(&json_content)
         .context("Failed to deserialize zklogin.json content")?;
+
+    if debug_mode {
+        eprintln!("[{}] Starting calculations...", "Debug".blue());
+    }
 
     // Extended Public Key
     let extended_public_key_biguint = BigUint::from_str(&zk_login_data.extended_public_key)
@@ -115,18 +111,54 @@ fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
     let extended_public_key_bytes = extended_public_key_biguint.to_bytes_be();
     let (eph_pub_key_0, eph_pub_key_1) = split_to_two_frs(&extended_public_key_bytes)
         .map_err(|e| anyhow!("Failed to split ephemeral public key: {}", e))?;
+    if debug_mode {
+        eprintln!(
+            "[{}] eph_pub_key_0 Fr: {}",
+            "Debug".blue(),
+            fr_to_string(&eph_pub_key_0).cyan()
+        );
+        eprintln!(
+            "[{}] eph_pub_key_1 Fr: {}",
+            "Debug".blue(),
+            fr_to_string(&eph_pub_key_1).cyan()
+        );
+    }
 
     // Address Seed
     let address_seed_biguint = BigUint::from_str(&zk_login_data.address_seed)
         .map_err(|e| anyhow!("Failed to parse address seed: {}", e))?;
     let address_seed_f = Bn254Fr::from(address_seed_biguint.clone());
+    if debug_mode {
+        eprintln!(
+            "[{}] address_seed: {}",
+            "Debug".blue(),
+            address_seed_biguint.to_string().green()
+        );
+        eprintln!(
+            "[{}] address_seed Fr: {}",
+            "Debug".blue(),
+            fr_to_string(&address_seed_f).cyan()
+        );
+    }
 
     // Max Epoch
     let max_epoch_f: Bn254Fr = zk_login_data.max_epoch.into();
+    if debug_mode {
+        eprintln!(
+            "[{}] max_epoch: {}",
+            "Debug".blue(),
+            zk_login_data.max_epoch.to_string().green()
+        );
+        eprintln!(
+            "[{}] max_epoch Fr: {}",
+            "Debug".blue(),
+            fr_to_string(&max_epoch_f).cyan()
+        );
+    }
 
     // Issuer Base64
-    let iss_base64_bytes =
-        pad_string_bytes(&zk_login_data.iss_base64_details.value, MAX_ISS_LEN_B64);
+    let iss_base64_value = &zk_login_data.iss_base64_details.value;
+    let iss_base64_bytes = pad_string_bytes(iss_base64_value, MAX_ISS_LEN_B64);
     let iss_base64_biguints = iss_base64_bytes
         .iter()
         .map(|b| BigUint::from(*b))
@@ -138,13 +170,54 @@ fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
     )
     .map_err(|e| anyhow!("Failed to hash issuer base64: {}", e))?;
     let packed_iss_b64 = convert_base_bytes(&iss_base64_bytes, PACK_WIDTH)?;
+    if debug_mode {
+        eprintln!(
+            "[{}] iss_base64: \"{}\"",
+            "Debug".blue(),
+            iss_base64_value.yellow()
+        );
+        eprintln!(
+            "[{}] iss_base64 bytes: {:?}",
+            "Debug".blue(),
+            iss_base64_bytes
+        ); // Might be too verbose
+        eprintln!(
+            "[{}] iss_base64 Fr: {}",
+            "Debug".blue(),
+            fr_to_string(&iss_base64_f).cyan()
+        );
+        // Format the array elements before printing
+        let packed_iss_b64_str = packed_iss_b64
+            .iter()
+            .map(|fr| fr_to_string(fr).cyan().to_string()) // Convert each element to a colored string
+            .collect::<Vec<_>>()
+            .join(", "); // Join them with a comma
+        eprintln!(
+            "[{}] packed_iss_b64: [{}]", // Print the joined string within brackets
+            "Debug".blue(),
+            packed_iss_b64_str
+        );
+    }
 
     // Index Mod 4
     let index_mod_4 = zk_login_data.iss_base64_details.index_mod_4;
     let index_mod_4_f: Bn254Fr = index_mod_4.into();
+    if debug_mode {
+        eprintln!(
+            "[{}] index_mod_4: {}",
+            "Debug".blue(),
+            index_mod_4.to_string().green()
+        );
+        eprintln!(
+            "[{}] index_mod_4 Fr: {}",
+            "Debug".blue(),
+            fr_to_string(&index_mod_4_f).cyan()
+        );
+    }
 
     // Header Base64
-    let header_base64_bytes = pad_string_bytes(&zk_login_data.header_base64, MAX_HEADER_LEN);
+    let header_base64_value = &zk_login_data.header_base64;
+    let header_base64_bytes = pad_string_bytes(header_base64_value, MAX_HEADER_LEN);
     let header_base64_biguints = header_base64_bytes
         .iter()
         .map(|b| BigUint::from(*b))
@@ -156,14 +229,77 @@ fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
     )
     .map_err(|e| anyhow!("Failed to hash header base64: {}", e))?;
     let packed_header_b64 = convert_base_bytes(&header_base64_bytes, PACK_WIDTH)?;
+    if debug_mode {
+        eprintln!(
+            "[{}] header_base64: \"{}\"",
+            "Debug".blue(),
+            header_base64_value.yellow()
+        );
+        eprintln!(
+            "[{}] header_base64 bytes: {:?}",
+            "Debug".blue(),
+            header_base64_bytes
+        );
+        eprintln!(
+            "[{}] header_base64 Fr: {}",
+            "Debug".blue(),
+            fr_to_string(&header_f).cyan()
+        );
+        // Format the array elements before printing
+        let packed_header_b64_str = packed_header_b64
+            .iter()
+            .map(|fr| fr_to_string(fr).cyan().to_string()) // Convert each element to a colored string
+            .collect::<Vec<_>>()
+            .join(", "); // Join them with a comma
+        eprintln!(
+            "[{}] packed_header_b64: [{}]", // Print the joined string within brackets
+            "Debug".blue(),
+            packed_header_b64_str
+        );
+    }
 
     // Modulus
     let modulus_bytes = decode_base64url(&zk_login_data.modulus)?;
     let modulus_biguint = BigUint::from_bytes_be(&modulus_bytes);
-    let modulus_f = hash_to_field(&[modulus_biguint.clone()], RSA_MODULUS_BIT_LEN, PACK_WIDTH)
-        .map_err(|e| anyhow!("Failed to hash modulus: {}", e))?;
-    let modulus_fs = convert_base(&[modulus_biguint.clone()], RSA_MODULUS_BIT_LEN, 128)?;
-    let packed_modulus = convert_base(&[modulus_biguint.clone()], RSA_MODULUS_BIT_LEN, PACK_WIDTH)?; // Assuming 128-bit chunks for packing
+    let modulus_packed_128 = convert_base(&[modulus_biguint.clone()], RSA_MODULUS_BIT_LEN, 128)?; // Used for simple hash & output
+    let modulus_packed_default =
+        convert_base(&[modulus_biguint.clone()], RSA_MODULUS_BIT_LEN, PACK_WIDTH)?;
+    if debug_mode {
+        eprintln!(
+            "[{}] modulus: {}",
+            "Debug".blue(),
+            zk_login_data.modulus.yellow()
+        );
+        eprintln!("[{}] modulus bytes: {:?}", "Debug".blue(), modulus_bytes);
+        eprintln!(
+            "[{}] modulus int: {}",
+            "Debug".blue(),
+            modulus_biguint.to_string().green()
+        );
+        // Format the array elements before printing (packed 128)
+        let modulus_packed_128_str = modulus_packed_128
+            .iter()
+            .map(|fr| fr_to_string(fr).cyan().to_string()) // Convert each element to a colored string
+            .collect::<Vec<_>>()
+            .join(", "); // Join them with a comma
+        eprintln!(
+            "[{}] modulus Fr array (packed 128): [{}]", // Print the joined string within brackets
+            "Debug".blue(),
+            modulus_packed_128_str
+        );
+        // Format the array elements before printing (packed default)
+        let modulus_packed_default_str = modulus_packed_default
+            .iter()
+            .map(|fr| fr_to_string(fr).cyan().to_string()) // Convert each element to a colored string
+            .collect::<Vec<_>>()
+            .join(", "); // Join them with a comma
+        eprintln!(
+            "[{}] modulus Fr array (packed {}): [{}]", // Print the joined string within brackets
+            "Debug".blue(),
+            PACK_WIDTH,
+            modulus_packed_default_str
+        );
+    }
 
     // Fastcrypto ZkLoginInputs Hash
     let inputs = {
@@ -197,35 +333,48 @@ fn calculate_input_hash(zklogin_json_path: PathBuf) -> Result<()> {
         &packed_iss_b64,
         index_mod_4_f,
         &packed_header_b64,
-        &modulus_fs,
+        &modulus_packed_128,
     )
     .map_err(|e| anyhow!("Failed to calculate simple poseidon hash: {}", e))?;
 
-    let components = InputHashOutput {
-        params: InputHashOutputParams {
-            ephemeral_public_key_1: fr_to_string(&eph_pub_key_0),
-            ephemeral_public_key_2: fr_to_string(&eph_pub_key_1),
-            address_seed: zk_login_data.address_seed.clone(),
-            max_epoch: fr_to_string(&max_epoch_f),
-            issuer_base64: format!("{}{}", zk_login_data.iss_base64_details.value.clone(), "\x00".repeat(MAX_ISS_LEN_B64 - zk_login_data.iss_base64_details.value.len())),
-            issuer_base64_bytes: iss_base64_bytes, // Keep original bytes for output if needed
-            issuer_base64_f: fr_to_string(&iss_base64_f),
-            index_mod_4: fr_to_string(&index_mod_4_f),
-            header_base64: format!("{}{}", zk_login_data.header_base64.clone(), "\x00".repeat(MAX_HEADER_LEN - zk_login_data.header_base64.len())),
-            header_base64_bytes: header_base64_bytes, // Keep original bytes for output if needed
-            header_base64_f: fr_to_string(&header_f),
-            modulus: fr_to_string(&modulus_f),
-            modulus_fs: modulus_fs.iter().map(|b| fr_to_string(b)).collect(),
-            packed_iss_b64: packed_iss_b64.iter().map(|f| fr_to_string(f)).collect(),
-            packed_header_b64: packed_header_b64.iter().map(|f| fr_to_string(f)).collect(),
-            packed_modulus: packed_modulus.iter().map(|f| fr_to_string(f)).collect(),
-        },
+    if debug_mode {
+        eprintln!(
+            "[{}] Final hash: {}",
+            "Debug".blue(),
+            inputs_hash.to_string().magenta().bold()
+        );
+        eprintln!(
+            "[{}] Final simple hash: {}",
+            "Debug".blue(),
+            inputs_hash_simple.to_string().magenta().bold()
+        );
+    }
+
+    // Construct final output object (only essential fields)
+    let output_data = InputHashOutput {
+        ephemeral_public_key_1: fr_to_string(&eph_pub_key_0),
+        ephemeral_public_key_2: fr_to_string(&eph_pub_key_1),
+        address_seed: zk_login_data.address_seed.clone(),
+        max_epoch: fr_to_string(&max_epoch_f),
+        issuer_base64: format!(
+            "{}{}",
+            iss_base64_value,
+            "\\u0000".repeat(MAX_ISS_LEN_B64 - iss_base64_value.len())
+        ),
+        index_mod_4: fr_to_string(&index_mod_4_f),
+        header_base64: format!(
+            "{}{}",
+            header_base64_value,
+            "\\u0000".repeat(MAX_HEADER_LEN - header_base64_value.len())
+        ),
+        modulus: modulus_packed_128.iter().map(fr_to_string).collect(),
         simple_hash: inputs_hash_simple.to_string(),
         hash: inputs_hash.to_string(),
     };
 
+    // Serialize and print final JSON output to stdout
     let json_output =
-        serde_json::to_string(&components).context("Failed to serialize output to JSON")?;
+        serde_json::to_string_pretty(&output_data).context("Failed to serialize output to JSON")?; // Use pretty print
     println!("{}", json_output);
 
     Ok(())
@@ -249,7 +398,13 @@ fn decode_base64url(encoded: &str) -> Result<Vec<u8>> {
 /// Pads a string with null bytes to the right to reach a specific length.
 fn pad_string_bytes(s: &str, len: usize) -> Vec<u8> {
     let mut bytes = s.as_bytes().to_vec();
-    bytes.resize(len, 0);
+    if bytes.len() < len {
+        // Only resize if shorter
+        bytes.resize(len, 0);
+    } else if bytes.len() > len {
+        // Truncate if longer (shouldn't happen with validation, but safety)
+        bytes.truncate(len);
+    }
     bytes
 }
 
