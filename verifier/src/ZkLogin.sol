@@ -198,6 +198,28 @@ library ZkLogin {
     }
 
     /**
+     * @notice Process a signature with optional proof
+     * @param self The ZkLogin state
+     * @param accountIdentifier The identifier of the account
+     * @param signature The signature to process
+     * @param messageHash The hash of the message that was signed
+     * @return Whether the account was updated
+     */
+    function processSignatureCalldataBytes(
+        State storage self,
+        AccountIdentifier accountIdentifier,
+        bytes calldata signature,
+        bytes32 messageHash
+    ) internal returns (bool) {
+        Signature calldata sig;
+        assembly {
+            sig := signature.offset
+        }
+
+        return ZkLoginState.processSignatureCalldata(self, accountIdentifier, sig, messageHash);
+    }
+
+    /**
      * @notice Gets an account from the state
      * @param self The ZkLogin state
      * @param accountIdentifier The identifier of the account
@@ -209,6 +231,22 @@ library ZkLogin {
         returns (Account storage)
     {
         return self.accounts[accountIdentifier];
+    }
+
+    /**
+     * @notice Gets the current ephemeral address for an account
+     * @param self The ZkLogin state
+     * @param accountIdentifier The identifier of the account
+     * @return addr The ephemeral address
+     * @return ok Whether the address is valid
+     */
+    function getEphAddress(State storage self, AccountIdentifier accountIdentifier)
+        internal
+        view
+        returns (address addr, bool ok)
+    {
+        Account memory account = self.accounts[accountIdentifier];
+        return (account.ephAddress, account.ephAddress != address(0) && account.expBlock >= block.number);
     }
 
     /**
@@ -455,6 +493,17 @@ library ZkLoginProof {
         }
         if (!_verifyJwtProof(proof.jwtProof, jwtVerifier)) {
             revert ZkLoginErrors.InvalidJwtProof();
+        }
+    }
+
+    /**
+     * @notice Parse a proof from calldata
+     * @param data The calldata to parse
+     * @return proof The parsed proof
+     */
+    function parseCalldata(bytes calldata data) internal pure returns (ZkLogin.Proof memory proof) {
+        assembly {
+            proof := data.offset
         }
     }
 
@@ -905,12 +954,29 @@ library ZkLoginBN254 {
 }
 
 /**
+ * @title ZkLoginAccountIdentifier
+ * @notice Library for handling ZkLogin account identifiers
+ */
+library ZkLoginAccountIdentifier {
+    ZkLogin.AccountIdentifier internal constant ZERO = ZkLogin.AccountIdentifier.wrap(bytes32(0));
+
+    /**
+     * @notice Checks if an account identifier is zero
+     * @param accountIdentifier The account identifier to check
+     * @return Whether the account identifier is zero
+     */
+    function isZero(ZkLogin.AccountIdentifier accountIdentifier) internal pure returns (bool) {
+        return ZkLogin.AccountIdentifier.unwrap(accountIdentifier) == bytes32(0);
+    }
+}
+
+/**
  * @title IZkLoginJwtProofVerifier
  * @notice Interface for JWT proof verifiers
  */
 interface IZkLoginJwtProofVerifier {
     /**
-     * @notice Verify a JWT proof
+     * @notice Verifies a JWT proof
      * @param a The first part of the proof
      * @param b The second part of the proof
      * @param c The third part of the proof
@@ -929,7 +995,7 @@ interface IZkLoginJwtProofVerifier {
  */
 interface IZkLoginPoseidonProofVerifier {
     /**
-     * @notice Verify a Poseidon proof
+     * @notice Verifies a Poseidon proof
      * @param a The first part of the proof
      * @param b The second part of the proof
      * @param c The third part of the proof
@@ -948,7 +1014,7 @@ interface IZkLoginPoseidonProofVerifier {
  */
 interface IZkLoginJwkOracle {
     /**
-     * @notice Get the JWK modulus for a provider
+     * @notice Gets the JWK modulus for a provider
      * @param issB64 The issuer base64 string
      * @param kid The key ID
      * @return modulus The JWK `n` field encoded as a sequence of 128-bit integers
@@ -958,4 +1024,75 @@ interface IZkLoginJwkOracle {
         external
         view
         returns (uint256[] calldata modulus, bool found);
+}
+
+/**
+ * @title IZkLoginRegistry
+ * @notice Interface for ZkLogin registry
+ */
+interface IZkLoginRegistry {
+    /**
+     * @notice Updates an account
+     * @param proof The proof of the account
+     */
+    function updateAccount(ZkLogin.Proof calldata proof) external returns (ZkLogin.Account memory account);
+
+    /**
+     * @notice Processes a signature calldata
+     * @param accountIdentifier The account identifier
+     * @param signature The signature
+     * @param messageHash The message hash
+     * @return ok Whether the account was updated or not
+     */
+    function processSignatureCalldata(
+        ZkLogin.AccountIdentifier accountIdentifier,
+        ZkLogin.Signature calldata signature,
+        bytes32 messageHash
+    ) external returns (bool);
+
+    /**
+     * @notice Processes a signature calldata
+     * @param accountIdentifier The account identifier
+     * @param signature The signature
+     * @param messageHash The message hash
+     * @return ok Whether the account was updated or not
+     */
+    function processSignatureCalldataBytes(
+        ZkLogin.AccountIdentifier accountIdentifier,
+        bytes calldata signature,
+        bytes32 messageHash
+    ) external returns (bool);
+
+    /**
+     * @notice Gets an account
+     * @param accountIdentifier The account identifier
+     * @return account The account
+     */
+    function getAccount(ZkLogin.AccountIdentifier accountIdentifier) external view returns (ZkLogin.Account memory);
+
+    /**
+     * @notice Gets the current ephemeral address for an account
+     * @param accountIdentifier The account identifier
+     * @return addr The ephemeral address
+     * @return ok Whether the address is valid
+     */
+    function getEphAddress(ZkLogin.AccountIdentifier accountIdentifier) external view returns (address addr, bool ok);
+
+    /**
+     * @notice Gets the JWT verifier
+     * @return jwtVerifier The JWT verifier
+     */
+    function getJwtVerifier() external view returns (IZkLoginJwtProofVerifier);
+
+    /**
+     * @notice Gets the Poseidon verifier
+     * @return poseidonVerifier The Poseidon verifier
+     */
+    function getPoseidonVerifier() external view returns (IZkLoginPoseidonProofVerifier);
+
+    /**
+     * @notice Gets the JWK oracle
+     * @return jwkOracle The JWK oracle
+     */
+    function getJwkOracle() external view returns (IZkLoginJwkOracle);
 }
