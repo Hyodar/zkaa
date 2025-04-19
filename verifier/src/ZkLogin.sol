@@ -93,9 +93,9 @@ library ZkLogin {
     /// @notice Global state for ZkLogin system
     struct State {
         mapping(AccountIdentifier accountIdentifier => Account account) accounts;
-        IJwtVerifier jwtVerifier;
-        IPoseidonVerifier poseidonVerifier;
-        IJwkOracle jwkOracle;
+        IZkLoginJwtProofVerifier jwtVerifier;
+        IZkLoginPoseidonProofVerifier poseidonVerifier;
+        IZkLoginJwkOracle jwkOracle;
     }
 
     /// @notice Signature data structure
@@ -161,9 +161,9 @@ library ZkLogin {
      */
     function initialize(
         State storage self,
-        IJwtVerifier jwtVerifier,
-        IPoseidonVerifier poseidonVerifier,
-        IJwkOracle jwkOracle
+        IZkLoginJwtProofVerifier jwtVerifier,
+        IZkLoginPoseidonProofVerifier poseidonVerifier,
+        IZkLoginJwkOracle jwkOracle
     ) internal {
         self.jwtVerifier = jwtVerifier;
         self.poseidonVerifier = poseidonVerifier;
@@ -216,7 +216,7 @@ library ZkLogin {
      * @param self The ZkLogin state
      * @return The JWT verifier
      */
-    function getJwtVerifier(State storage self) internal view returns (IJwtVerifier) {
+    function getJwtVerifier(State storage self) internal view returns (IZkLoginJwtProofVerifier) {
         return self.jwtVerifier;
     }
 
@@ -225,7 +225,7 @@ library ZkLogin {
      * @param self The ZkLogin state
      * @param jwtVerifier The JWT verifier to set
      */
-    function setJwtVerifier(State storage self, IJwtVerifier jwtVerifier) internal {
+    function setJwtVerifier(State storage self, IZkLoginJwtProofVerifier jwtVerifier) internal {
         self.jwtVerifier = jwtVerifier;
     }
 
@@ -234,7 +234,7 @@ library ZkLogin {
      * @param self The ZkLogin state
      * @return The Poseidon verifier
      */
-    function getPoseidonVerifier(State storage self) internal view returns (IPoseidonVerifier) {
+    function getPoseidonVerifier(State storage self) internal view returns (IZkLoginPoseidonProofVerifier) {
         return self.poseidonVerifier;
     }
 
@@ -243,7 +243,7 @@ library ZkLogin {
      * @param self The ZkLogin state
      * @param poseidonVerifier The Poseidon verifier to set
      */
-    function setPoseidonVerifier(State storage self, IPoseidonVerifier poseidonVerifier) internal {
+    function setPoseidonVerifier(State storage self, IZkLoginPoseidonProofVerifier poseidonVerifier) internal {
         self.poseidonVerifier = poseidonVerifier;
     }
 
@@ -252,7 +252,7 @@ library ZkLogin {
      * @param self The ZkLogin state
      * @return The JWK oracle
      */
-    function getJwkOracle(State storage self) internal view returns (IJwkOracle) {
+    function getJwkOracle(State storage self) internal view returns (IZkLoginJwkOracle) {
         return self.jwkOracle;
     }
 
@@ -261,7 +261,7 @@ library ZkLogin {
      * @param self The ZkLogin state
      * @param jwkOracle The JWK oracle to set
      */
-    function setJwkOracle(State storage self, IJwkOracle jwkOracle) internal {
+    function setJwkOracle(State storage self, IZkLoginJwkOracle jwkOracle) internal {
         self.jwkOracle = jwkOracle;
     }
 }
@@ -444,9 +444,9 @@ library ZkLoginProof {
      */
     function verifyCalldata(
         ZkLogin.Proof calldata proof,
-        IJwtVerifier jwtVerifier,
-        IPoseidonVerifier poseidonVerifier,
-        IJwkOracle jwkOracle
+        IZkLoginJwtProofVerifier jwtVerifier,
+        IZkLoginPoseidonProofVerifier poseidonVerifier,
+        IZkLoginJwkOracle jwkOracle
     ) internal view {
         proof.params.verifyCalldata(jwkOracle);
 
@@ -484,7 +484,11 @@ library ZkLoginProof {
      * @param jwtVerifier The JWT verifier to use
      * @return True if the proof is valid
      */
-    function _verifyJwtProof(ZkLogin.JwtProof calldata proof, IJwtVerifier jwtVerifier) internal view returns (bool) {
+    function _verifyJwtProof(ZkLogin.JwtProof calldata proof, IZkLoginJwtProofVerifier jwtVerifier)
+        internal
+        view
+        returns (bool)
+    {
         try jwtVerifier.verifyProof(proof.a, proof.b, proof.c, proof.pubSignals) returns (bool success) {
             return success;
         } catch (bytes memory reason) {
@@ -498,7 +502,7 @@ library ZkLoginProof {
      * @param poseidonVerifier The Poseidon verifier to use
      * @return True if the proof is valid
      */
-    function _verifyPoseidonProof(ZkLogin.PoseidonProof calldata proof, IPoseidonVerifier poseidonVerifier)
+    function _verifyPoseidonProof(ZkLogin.PoseidonProof calldata proof, IZkLoginPoseidonProofVerifier poseidonVerifier)
         internal
         view
         returns (bool)
@@ -569,7 +573,7 @@ library ZkLoginProofParams {
      * @param jwkOracle The JWK oracle to use
      * @dev Checks that all parameters are valid
      */
-    function verifyCalldata(ZkLogin.ProofParams calldata params, IJwkOracle jwkOracle) internal view {
+    function verifyCalldata(ZkLogin.ProofParams calldata params, IZkLoginJwkOracle jwkOracle) internal view {
         (uint256[] memory modulus, bool found) = jwkOracle.getModulus(params.issB64, _getKid(params));
         if (!found) {
             revert ZkLoginErrors.UnknownProvider(params.issB64, _getKid(params));
@@ -901,10 +905,10 @@ library ZkLoginBN254 {
 }
 
 /**
- * @title IJwtVerifier
- * @notice Interface for JWT verifiers
+ * @title IZkLoginJwtProofVerifier
+ * @notice Interface for JWT proof verifiers
  */
-interface IJwtVerifier {
+interface IZkLoginJwtProofVerifier {
     /**
      * @notice Verify a JWT proof
      * @param a The first part of the proof
@@ -920,10 +924,10 @@ interface IJwtVerifier {
 }
 
 /**
- * @title IPoseidonVerifier
- * @notice Interface for Poseidon verifiers
+ * @title IZkLoginPoseidonProofVerifier
+ * @notice Interface for Poseidon proof verifiers
  */
-interface IPoseidonVerifier {
+interface IZkLoginPoseidonProofVerifier {
     /**
      * @notice Verify a Poseidon proof
      * @param a The first part of the proof
@@ -939,12 +943,12 @@ interface IPoseidonVerifier {
 }
 
 /**
- * @title IJwkOracle
+ * @title IZkLoginJwkOracle
  * @notice Interface for JWK oracles
  */
-interface IJwkOracle {
+interface IZkLoginJwkOracle {
     /**
-     * @notice Get the JWk for a provider
+     * @notice Get the JWK modulus for a provider
      * @param issB64 The issuer base64 string
      * @param kid The key ID
      * @return modulus The JWK `n` field encoded as a sequence of 128-bit integers
