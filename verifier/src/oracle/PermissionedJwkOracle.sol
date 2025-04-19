@@ -3,17 +3,19 @@ pragma solidity ^0.8.13;
 
 import {Ownable} from "solady/auth/Ownable.sol";
 
-import {IJwkOracle} from "../ZkLogin.sol";
+import {IZkLoginJwkOracle} from "../ZkLogin.sol";
 
-contract PermissionedJwtOracle is IJwkOracle, Ownable {
+contract PermissionedJwkOracle is IZkLoginJwkOracle, Ownable {
     mapping(string => mapping(string => uint256[])) private _modulus;
+
+    event ModulusSet(string issB64, string kid, uint256[] modulus);
 
     constructor(address owner) {
         _initializeOwner(owner);
     }
 
     /**
-     * @inheritdoc IJwkOracle
+     * @inheritdoc IZkLoginJwkOracle
      */
     function getModulus(string memory issB64, string memory kid)
         external
