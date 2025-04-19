@@ -4,3 +4,7 @@
 [submodule "verifier/lib/solady"]
 	path = verifier/lib/solady
 	url = https://github.com/vectorized/solady
+[submodule "verifier/lib/kernel"]
+	path = verifier/lib/kernel
+	url = https://github.com/zerodevapp/kernel
+	tag = v3.3
