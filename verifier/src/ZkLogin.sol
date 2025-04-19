@@ -171,6 +171,19 @@ library ZkLogin {
     }
 
     /**
+     * @notice Update an account with a new proof
+     * @param self The ZkLogin state
+     * @param proof The proof to use for updating
+     * @return account The updated account
+     */
+    function updateAccount(State storage self, Proof calldata proof)
+        internal
+        returns (Account memory account)
+    {
+        return ZkLoginState.updateAccount(self, proof);
+    }
+
+    /**
      * @notice Process a signature with optional proof
      * @param self The ZkLogin state
      * @param accountIdentifier The identifier of the account
