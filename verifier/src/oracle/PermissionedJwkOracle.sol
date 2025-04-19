@@ -5,7 +5,7 @@ import {Ownable} from "solady/auth/Ownable.sol";
 
 import {IZkLoginJwkOracle} from "../ZkLogin.sol";
 
-contract PermissionedJwtOracle is IZkLoginJwkOracle, Ownable {
+contract PermissionedJwkOracle is IZkLoginJwkOracle, Ownable {
     mapping(string => mapping(string => uint256[])) private _modulus;
 
     event ModulusSet(string issB64, string kid, uint256[] modulus);
