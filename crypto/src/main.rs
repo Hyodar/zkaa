@@ -975,10 +975,10 @@ fn export_verifier_key(vk: &ark_groth16::VerifyingKey<Bn254>, n_public: u64) -> 
 
     // Build the final JSON structure
     let verifier_json = json!({
-        "alpha": g1_to_json(&vk.alpha_g1)?,
-        "beta": g2_to_json(&vk.beta_g2)?,
-        "gamma": g2_to_json(&vk.gamma_g2)?,
-        "delta": g2_to_json(&vk.delta_g2)?,
+        "vk_alpha_1": g1_to_json(&vk.alpha_g1)?,
+        "vk_beta_2": g2_to_json(&vk.beta_g2)?,
+        "vk_gamma_2": g2_to_json(&vk.gamma_g2)?,
+        "vk_delta_2": g2_to_json(&vk.delta_g2)?,
         "IC": ic_json,
         "nPublic": n_public
     });

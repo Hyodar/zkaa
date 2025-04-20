@@ -10,6 +10,8 @@ struct G1Point {
     x: String,
     #[serde(rename = "1")]
     y: String,
+    #[serde(rename = "2", default)]
+    z: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -18,13 +20,19 @@ struct G2Point {
     x: [String; 2],
     #[serde(rename = "1")]
     y: [String; 2],
+    #[serde(rename = "2", default)]
+    z: Option<[String; 2]>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 struct VerificationKey {
+    #[serde(rename = "vk_alpha_1")]
     alpha: G1Point,
+    #[serde(rename = "vk_beta_2")]
     beta: G2Point,
+    #[serde(rename = "vk_gamma_2")]
     gamma: G2Point,
+    #[serde(rename = "vk_delta_2")]
     delta: G2Point,
     #[serde(rename = "IC")]
     ic: Vec<G1Point>,
