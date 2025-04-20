@@ -1,7 +1,6 @@
 /target
 out/
 cache/
-Cargo.lock
 
 # internal docs
 docs/demo.md
