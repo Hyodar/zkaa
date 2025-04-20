@@ -1,4 +1,10 @@
 use anyhow::{anyhow, Context, Result};
+use ark_bn254::{Bn254, Fr};
+use ark_circom::{CircomBuilder, CircomConfig};
+use ark_crypto_primitives::snark::SNARK;
+use ark_groth16::{Groth16, ProvingKey};
+use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
+use ark_std::rand::thread_rng;
 use clap::{Parser, Subcommand};
 use colored::*;
 use fastcrypto::error::{FastCryptoError, FastCryptoResult};
@@ -15,6 +21,13 @@ use std::cmp::Ordering::{Equal, Greater, Less};
 use std::fs;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::time::Instant;
+use tokio;
+use tokio::fs as tokio_fs;
+use tokio::io::AsyncWriteExt;
+
+mod template;
+use crate::template::generate_verifier;
 
 const MAX_HEADER_LEN: usize = 248;
 const PACK_WIDTH: u8 = 248;
@@ -22,6 +35,7 @@ const MAX_EXT_ISS_LEN: usize = 165;
 const MAX_ISS_LEN_B64: usize = 4 * (1 + MAX_EXT_ISS_LEN / 3);
 const RSA_MODULUS_BIT_LEN: u16 = 2048;
 const BYTE_BIT_LEN: u16 = 8;
+const MODULUS_NUM_LIMBS: usize = 16; // 2048 / 128 = 16 limbs
 
 /// Represents the structure expected in the input zklogin.json file.
 #[derive(Debug, Deserialize)]
@@ -52,20 +66,29 @@ struct ZkLoginJsonInput<'a> {
     header_base64: &'a str,
 }
 
-/// Represents the final output structure (flat).
-#[derive(Debug, Serialize)]
+/// Represents the final output structure (flat) from input-hash command.
+/// This is also used as input for the prove command.
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InputHashOutput {
     ephemeral_public_key_1: String,
     ephemeral_public_key_2: String,
     address_seed: String, // Keep original string representation
     max_epoch: String,
-    issuer_base64: String, // Padded original string
+    issuer_base64: String, // Padded original string (might contain null characters)
     index_mod_4: String,
-    header_base64: String, // Padded original string
-    modulus: Vec<String>,  // 128-bit packed modulus Fr elements
+    header_base64: String, // Padded original string (might contain null characters)
+    modulus: Vec<String>,  // 128-bit packed modulus Fr elements as strings
     hash: String,
     simple_hash: String,
+}
+
+/// Structure for the final proof JSON output.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProofOutput {
+    proof: String,              // Serialized proof (e.g., base64 or hex)
+    public_inputs: Vec<String>, // Public inputs as strings
 }
 
 #[derive(Parser, Debug)]
@@ -82,9 +105,31 @@ enum Commands {
         #[arg(long)]
         debug: bool,
     },
+    Prove {
+        input_hash_json_path: PathBuf,
+        #[arg(long)]
+        wasm_path: PathBuf,
+        #[arg(long)]
+        r1cs_path: PathBuf,
+        #[arg(long)]
+        pk_path: Option<PathBuf>, // Optional path to load proving key
+        #[arg(long)]
+        save_pk_path: Option<PathBuf>, // Optional path to save proving key
+        #[arg(long)]
+        save_vk_path: Option<PathBuf>, // Optional path to save verification key
+        #[arg(long)]
+        debug: bool,
+    },
+    GenerateVerifier {
+        #[arg(long)]
+        vk_path: PathBuf,
+        #[arg(long)]
+        verifier_path: PathBuf,
+    },
 }
 
-fn main() -> Result<()> {
+#[tokio::main]
+async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
@@ -92,6 +137,30 @@ fn main() -> Result<()> {
             zklogin_json_path,
             debug,
         } => calculate_input_hash(zklogin_json_path, debug),
+        Commands::Prove {
+            input_hash_json_path,
+            wasm_path,
+            r1cs_path,
+            pk_path,
+            save_pk_path,
+            save_vk_path,
+            debug,
+        } => {
+            prove_circuit(
+                input_hash_json_path,
+                wasm_path,
+                r1cs_path,
+                pk_path,
+                save_pk_path,
+                save_vk_path,
+                debug,
+            )
+            .await
+        }
+        Commands::GenerateVerifier {
+            vk_path,
+            verifier_path,
+        } => generate_verifier(vk_path, verifier_path).await,
     }
 }
 
@@ -359,13 +428,13 @@ fn calculate_input_hash(zklogin_json_path: PathBuf, debug_mode: bool) -> Result<
         issuer_base64: format!(
             "{}{}",
             iss_base64_value,
-            "\\u0000".repeat(MAX_ISS_LEN_B64 - iss_base64_value.len())
+            "\u{0000}".repeat(MAX_ISS_LEN_B64 - iss_base64_value.len())
         ),
         index_mod_4: fr_to_string(&index_mod_4_f),
         header_base64: format!(
             "{}{}",
             header_base64_value,
-            "\\u0000".repeat(MAX_HEADER_LEN - header_base64_value.len())
+            "\u{0000}".repeat(MAX_HEADER_LEN - header_base64_value.len())
         ),
         modulus: modulus_packed_128.iter().map(fr_to_string).collect(),
         simple_hash: inputs_hash_simple.to_string(),
@@ -376,6 +445,311 @@ fn calculate_input_hash(zklogin_json_path: PathBuf, debug_mode: bool) -> Result<
     let json_output =
         serde_json::to_string_pretty(&output_data).context("Failed to serialize output to JSON")?; // Use pretty print
     println!("{}", json_output);
+
+    Ok(())
+}
+
+async fn prove_circuit(
+    input_hash_json_path: PathBuf,
+    wasm_path: PathBuf,
+    r1cs_path: PathBuf,
+    pk_path: Option<PathBuf>,
+    save_pk_path: Option<PathBuf>,
+    save_vk_path: Option<PathBuf>,
+    debug_mode: bool,
+) -> Result<()> {
+    let start_time = Instant::now();
+
+    // 1. Read and Parse Input JSON
+    if debug_mode {
+        eprintln!(
+            "[{}] Reading input hash JSON: {}",
+            "Debug".blue(),
+            input_hash_json_path.display()
+        );
+    }
+    let json_content = tokio_fs::read_to_string(&input_hash_json_path)
+        .await
+        .with_context(|| format!("Failed to read file: {:?}", input_hash_json_path))?;
+    let input_data: InputHashOutput = serde_json::from_str(&json_content)
+        .context("Failed to deserialize input hash JSON content")?;
+
+    // 2. Load Circom Configuration
+    if debug_mode {
+        eprintln!(
+            "[{}] Loading circuit: WASM='{}', R1CS='{}'",
+            "Debug".blue(),
+            wasm_path.display(),
+            r1cs_path.display()
+        );
+    }
+    let cfg = CircomConfig::<Fr>::new(wasm_path.clone(), r1cs_path.clone())
+        .map_err(|e| anyhow!("Failed to create CircomConfig: {}", e))?;
+
+    // 3. Prepare Circom Inputs
+    let mut builder = CircomBuilder::new(cfg);
+    if debug_mode {
+        eprintln!("[{}] Preparing circuit inputs...", "Debug".blue());
+    }
+
+    // Helper to parse Fr string to BigUint
+    let parse_fr_string = |s: &str, name: &str| -> Result<BigUint> {
+        BigUint::from_str(s).map_err(|e| anyhow!("Failed to parse {} string '{}': {}", name, s, e))
+    };
+
+    builder.push_input(
+        "ephemeralPublicKey1",
+        parse_fr_string(&input_data.ephemeral_public_key_1, "ephemeralPublicKey1")?,
+    );
+    builder.push_input(
+        "ephemeralPublicKey2",
+        parse_fr_string(&input_data.ephemeral_public_key_2, "ephemeralPublicKey2")?,
+    );
+    builder.push_input(
+        "addressSeed",
+        parse_fr_string(&input_data.address_seed, "addressSeed")?,
+    );
+    builder.push_input(
+        "maxEpoch",
+        parse_fr_string(&input_data.max_epoch, "maxEpoch")?,
+    );
+    builder.push_input(
+        "indexMod4",
+        parse_fr_string(&input_data.index_mod_4, "indexMod4")?,
+    );
+    builder.push_input(
+        "expectedAllInputsHash",
+        parse_fr_string(&input_data.hash, "expectedAllInputsHash")?,
+    );
+    builder.push_input(
+        "expectedSimplePoseidonHash",
+        parse_fr_string(&input_data.simple_hash, "expectedSimplePoseidonHash")?,
+    );
+
+    // Handle issuerBase64 (string with potential null bytes)
+    let issuer_bytes = input_data.issuer_base64.as_bytes();
+    if issuer_bytes.len() != MAX_ISS_LEN_B64 {
+        return Err(anyhow!(
+            "Issuer base64 length mismatch: Expected {}, got {}",
+            MAX_ISS_LEN_B64,
+            issuer_bytes.len()
+        ));
+    }
+    let issuer_biguints: Vec<BigUint> = issuer_bytes.iter().map(|&b| BigUint::from(b)).collect();
+    for el in issuer_biguints.iter() {
+        builder.push_input("issuerBase64", el.clone());
+    }
+    if debug_mode {
+        eprintln!(
+            "[{}] Pushed issuerBase64 ({} bytes)",
+            "Debug".blue(),
+            issuer_bytes.len()
+        );
+    }
+
+    // Handle headerBase64 (string with potential null bytes)
+    let header_bytes = input_data.header_base64.as_bytes();
+    if header_bytes.len() != MAX_HEADER_LEN {
+        return Err(anyhow!(
+            "Header base64 length mismatch: Expected {}, got {}",
+            MAX_HEADER_LEN,
+            header_bytes.len()
+        ));
+    }
+    let header_biguints: Vec<BigUint> = header_bytes.iter().map(|&b| BigUint::from(b)).collect();
+    for el in header_biguints.iter() {
+        builder.push_input("headerBase64", el.clone());
+    }
+    if debug_mode {
+        eprintln!(
+            "[{}] Pushed headerBase64 ({} bytes)",
+            "Debug".blue(),
+            header_bytes.len()
+        );
+    }
+
+    // Handle modulus (Vec<String>)
+    if input_data.modulus.len() != MODULUS_NUM_LIMBS {
+        return Err(anyhow!(
+            "Modulus array length mismatch: Expected {}, got {}",
+            MODULUS_NUM_LIMBS,
+            input_data.modulus.len()
+        ));
+    }
+    let modulus_biguints: Vec<BigUint> = input_data
+        .modulus
+        .iter()
+        .enumerate()
+        .map(|(i, s)| parse_fr_string(s, &format!("modulus[{}]", i)))
+        .collect::<Result<Vec<_>>>()?;
+    for el in modulus_biguints.iter() {
+        builder.push_input("modulus", el.clone());
+    }
+    if debug_mode {
+        eprintln!(
+            "[{}] Pushed modulus ({} limbs)",
+            "Debug".blue(),
+            input_data.modulus.len()
+        );
+    }
+
+    // 4. Setup & Proving Key Handling
+    let mut rng = thread_rng();
+    let params: ProvingKey<Bn254>;
+
+    if let Some(ref load_path) = pk_path {
+        if debug_mode {
+            eprintln!(
+                "[{}] Loading proving key from: {}",
+                "Debug".blue(),
+                load_path.display()
+            );
+        }
+        let pk_bytes = tokio_fs::read(load_path)
+            .await
+            .with_context(|| format!("Failed to read proving key file: {:?}", load_path))?;
+        params = ProvingKey::<Bn254>::deserialize_uncompressed(&pk_bytes[..])
+            .map_err(|e| anyhow!("Failed to deserialize proving key: {}", e))?;
+        if debug_mode {
+            eprintln!("[{}] Proving key loaded successfully.", "Time".green(),);
+        }
+    } else {
+        if debug_mode {
+            eprintln!(
+                "[{}] Setting up circuit and generating proving key (takes time)...",
+                "Setup".yellow()
+            );
+        }
+        let setup_start = Instant::now();
+        // Create an empty instance for setup
+        let circom = builder.setup();
+        params = Groth16::<Bn254>::generate_random_parameters_with_reduction(circom, &mut rng)
+            .context("Failed to generate Groth16 parameters")?;
+        let setup_duration = setup_start.elapsed();
+        if debug_mode {
+            eprintln!(
+                "[{}] Proving key generated in {:.2?}.",
+                "Time".green(),
+                setup_duration
+            );
+        }
+
+        if let Some(ref save_path) = save_pk_path {
+            if debug_mode {
+                eprintln!(
+                    "[{}] Saving proving key to: {}",
+                    "Debug".blue(),
+                    save_path.display()
+                );
+            }
+            let mut pk_bytes = Vec::new();
+            params
+                .serialize_uncompressed(&mut pk_bytes)
+                .map_err(|e| anyhow!("Failed to serialize proving key: {}", e))?;
+
+            let mut file = tokio_fs::File::create(save_path)
+                .await
+                .with_context(|| format!("Failed to create proving key file: {:?}", save_path))?;
+            file.write_all(&pk_bytes)
+                .await
+                .with_context(|| format!("Failed to write proving key file: {:?}", save_path))?;
+
+            if debug_mode {
+                eprintln!("[{}] Proving key saved successfully.", "Time".green(),);
+            }
+        }
+    }
+
+    // Setup phase (in both branches)
+    let vk = params.vk.clone();
+
+    // 5. Build Circuit & Generate Proof
+    if debug_mode {
+        eprintln!("[{}] Building circuit instance...", "Debug".blue());
+    }
+    let circom = match builder.build() {
+        Ok(c) => c,
+        Err(e) => {
+            if debug_mode {
+                eprintln!("[{}] Circuit build error: {}", "Error".red(), e);
+                eprintln!(
+                    "[{}] This might be caused by mismatched circuit inputs or memory constraints.",
+                    "Info".yellow()
+                );
+            }
+            return Err(anyhow!("Failed to build Circom instance: {}", e));
+        }
+    };
+    let inputs = circom
+        .get_public_inputs()
+        .ok_or_else(|| anyhow!("Failed to get public inputs"))?;
+
+    // After generating the params (in the else branch)
+    if let Some(ref save_vk_path) = save_vk_path {
+        if debug_mode {
+            eprintln!(
+                "[{}] Generating and saving verification key JSON to: {}",
+                "Debug".blue(),
+                save_vk_path.display()
+            );
+        }
+
+        let vk_json =
+            export_verifier_key(&vk, inputs.len() as u64).context("Failed to export verification key to JSON")?;
+
+        tokio_fs::write(save_vk_path, vk_json)
+            .await
+            .with_context(|| {
+                format!("Failed to write verification key file: {:?}", save_vk_path)
+            })?;
+
+        if debug_mode {
+            eprintln!("[{}] Verification key saved successfully.", "Time".green(),);
+        }
+    }
+
+    if debug_mode {
+        eprintln!("[{}] Generating proof...", "Prove".yellow());
+    }
+    let proof_start = Instant::now();
+    let proof = Groth16::<Bn254>::prove(&params, circom, &mut rng)
+        .context("Failed to generate Groth16 proof")?;
+    let proof_duration = proof_start.elapsed();
+    if debug_mode {
+        eprintln!(
+            "[{}] Proof generated in {:.2?}.",
+            "Time".green(),
+            proof_duration
+        );
+    }
+
+    // 6. Serialize Proof and Public Inputs
+    let mut proof_bytes = Vec::new();
+    proof
+        .serialize_uncompressed(&mut proof_bytes)
+        .map_err(|e| anyhow!("Failed to serialize proof: {}", e))?;
+    let proof_hex = hex::encode(&proof_bytes); // More common than base64 for proofs
+
+    let public_inputs_str: Vec<String> = inputs.iter().map(|i| i.to_string()).collect();
+
+    let output_data = ProofOutput {
+        proof: proof_hex,
+        public_inputs: public_inputs_str,
+    };
+
+    // 7. Print Output JSON
+    let json_output = serde_json::to_string_pretty(&output_data)
+        .context("Failed to serialize proof output to JSON")?;
+    println!("{}", json_output);
+
+    let total_duration = start_time.elapsed();
+    if debug_mode {
+        eprintln!(
+            "[{}] Total proving time: {:.2?}.",
+            "Time".green(),
+            total_duration
+        );
+    }
 
     Ok(())
 }
@@ -452,15 +826,16 @@ impl SimpleHasher {
 
 /// Calculates the simple Poseidon hash using pre-computed field elements and packed values.
 /// This matches the _simplePoseidonHash function in ZkLoginProof
+/// IMPORTANT: This uses the PACK_WIDTH (248) packed values for header/issuer and 128-bit for modulus.
 pub fn calculate_simple_poseidon_hash(
     ephemeral_pubkey_0: Bn254Fr,
     ephemeral_pubkey_1: Bn254Fr,
     address_seed: Bn254Fr,
     exp_block: Bn254Fr,
-    packed_iss_b64: &[Bn254Fr],
+    packed_iss_b64: &[Bn254Fr], // Expects 248-bit packed
     iss_index_in_payload_mod4: Bn254Fr,
-    packed_header_b64: &[Bn254Fr],
-    packed_modulus: &[Bn254Fr],
+    packed_header_b64: &[Bn254Fr],  // Expects 248-bit packed
+    packed_modulus_128: &[Bn254Fr], // Expects 128-bit packed
 ) -> FastCryptoResult<Bn254Fr> {
     let mut hasher = SimpleHasher::new();
 
@@ -471,7 +846,7 @@ pub fn calculate_simple_poseidon_hash(
     hasher.update_multiple(packed_iss_b64)?;
     hasher.update(iss_index_in_payload_mod4)?;
     hasher.update_multiple(packed_header_b64)?;
-    hasher.update_multiple(packed_modulus)?;
+    hasher.update_multiple(packed_modulus_128)?; // Use 128-bit packed modulus here
 
     Ok(hasher.finalize())
 }
@@ -535,4 +910,78 @@ fn big_int_array_to_bits(integers: &[BigUint], intended_size: usize) -> FastCryp
         })
         .flatten_ok()
         .collect()
+}
+
+/// Creates a verifier contract JSON for Ethereum deployment
+fn export_verifier_key(vk: &ark_groth16::VerifyingKey<Bn254>, n_public: u64) -> Result<String> {
+    use ark_bn254::{G1Affine, G2Affine};
+    use ark_serialize::CanonicalSerialize;
+    use serde_json::{json, Value};
+
+    // Helper to convert G1 point to JSON array of hex strings
+    let g1_to_json = |p: &G1Affine| -> Result<Value> {
+        let mut x_bytes = Vec::new();
+        p.x.serialize_uncompressed(&mut x_bytes)
+            .map_err(|e| anyhow!("Failed to serialize G1 x coordinate: {}", e))?;
+        let x = hex::encode(&x_bytes);
+
+        let mut y_bytes = Vec::new();
+        p.y.serialize_uncompressed(&mut y_bytes)
+            .map_err(|e| anyhow!("Failed to serialize G1 y coordinate: {}", e))?;
+        let y = hex::encode(&y_bytes);
+
+        Ok(json!([format!("0x{}", x), format!("0x{}", y)]))
+    };
+
+    // Helper to convert G2 point to JSON array of hex strings
+    // G2 points use a different format for Ethereum compatibility
+    let g2_to_json = |p: &G2Affine| -> Result<Value> {
+        let mut x_c1_bytes = Vec::new();
+        p.x.c1
+            .serialize_uncompressed(&mut x_c1_bytes)
+            .map_err(|e| anyhow!("Failed to serialize G2 x.c1 coordinate: {}", e))?;
+        let x_c1 = hex::encode(&x_c1_bytes);
+
+        let mut x_c0_bytes = Vec::new();
+        p.x.c0
+            .serialize_uncompressed(&mut x_c0_bytes)
+            .map_err(|e| anyhow!("Failed to serialize G2 x.c0 coordinate: {}", e))?;
+        let x_c0 = hex::encode(&x_c0_bytes);
+
+        let mut y_c1_bytes = Vec::new();
+        p.y.c1
+            .serialize_uncompressed(&mut y_c1_bytes)
+            .map_err(|e| anyhow!("Failed to serialize G2 y.c1 coordinate: {}", e))?;
+        let y_c1 = hex::encode(&y_c1_bytes);
+
+        let mut y_c0_bytes = Vec::new();
+        p.y.c0
+            .serialize_uncompressed(&mut y_c0_bytes)
+            .map_err(|e| anyhow!("Failed to serialize G2 y.c0 coordinate: {}", e))?;
+        let y_c0 = hex::encode(&y_c0_bytes);
+
+        // Note the ordering for Ethereum: c1 first, then c0
+        Ok(json!([
+            [format!("0x{}", x_c1), format!("0x{}", x_c0)],
+            [format!("0x{}", y_c1), format!("0x{}", y_c0)]
+        ]))
+    };
+
+    // Convert each IC coordinate
+    let mut ic_json = Vec::new();
+    for ic in &vk.gamma_abc_g1 {
+        ic_json.push(g1_to_json(ic)?);
+    }
+
+    // Build the final JSON structure
+    let verifier_json = json!({
+        "alpha": g1_to_json(&vk.alpha_g1)?,
+        "beta": g2_to_json(&vk.beta_g2)?,
+        "gamma": g2_to_json(&vk.gamma_g2)?,
+        "delta": g2_to_json(&vk.delta_g2)?,
+        "IC": ic_json,
+        "nPublic": n_public
+    });
+
+    Ok(serde_json::to_string_pretty(&verifier_json)?)
 }
