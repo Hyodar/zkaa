@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "name": "zkaa",
+  "version": "0.0.1",
+  "description": "",
+  "author": "Hyodar",
+  "license": "MIT",
+  "dependencies": {
+    "circomlib": "^2.0.5"
+  }
+}

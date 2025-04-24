@@ -21,7 +21,7 @@ contract KernelZkLoginSigner is SignerBase {
 
     /// @notice Tracks the number of ZkLogin identifiers used by each wallet
     mapping(address => uint256) public usedIds;
-    
+
     /// @notice Maps wallet IDs and addresses to their ZkLogin account identifiers
     /// @dev id → wallet → accountIdentifier
     mapping(bytes32 id => mapping(address wallet => ZkLogin.AccountIdentifier accountIdentifier)) public

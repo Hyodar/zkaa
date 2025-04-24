@@ -1,7 +1,7 @@
 pragma circom 2.1.6;
 
 include "circomlib/circuits/bitify.circom";
-include "circomlib/poseidon.circom";
+include "circomlib/circuits/poseidon.circom";
 
 // Recursively computes a Merkle root using Poseidon hash.
 // Hashes inputs in chunks of size 'degree'. If the number of inputs
