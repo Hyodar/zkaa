@@ -343,6 +343,11 @@ library ZkLoginProofOption {
     }
 
     /// @notice Helper struct for decoding proofs
+    /// @dev This allows the caller to encode the proof directly using
+    /// abi.encode or the equivalent in e.g. their external library without
+    /// having to worry about removing the prefix. This does mean we have
+    /// some 'unused' calldata bytes though. So a small sacrifice for caller
+    /// convenience.
     struct ZkLoginProofTuple {
         ZkLogin.Proof proof;
     }
