@@ -828,7 +828,10 @@ library ZkLoginHeaderDecoding {
         string memory header = string(Base64.decode(headerB64));
         string memory expectedJson = string.concat(hint.beforeKid, '"kid":"', hint.kid, '"', hint.afterKid);
 
-        ok = keccak256(bytes(header)) == keccak256(bytes(expectedJson));
+        bool isSameLength = bytes(header).length == bytes(expectedJson).length;
+        bool isSameHash = keccak256(bytes(header)) == keccak256(bytes(expectedJson));
+
+        ok = isSameLength && isSameHash;
 
         if (!ok) {
             return ("", false);
