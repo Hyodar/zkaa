@@ -26,9 +26,6 @@ use tokio;
 use tokio::fs as tokio_fs;
 use tokio::io::AsyncWriteExt;
 
-mod template;
-use crate::template::generate_verifier;
-
 const MAX_HEADER_LEN: usize = 248;
 const PACK_WIDTH: u8 = 248;
 const MAX_EXT_ISS_LEN: usize = 165;
@@ -120,12 +117,6 @@ enum Commands {
         #[arg(long)]
         debug: bool,
     },
-    GenerateVerifier {
-        #[arg(long)]
-        vk_path: PathBuf,
-        #[arg(long)]
-        verifier_path: PathBuf,
-    },
 }
 
 #[tokio::main]
@@ -156,11 +147,7 @@ async fn main() -> Result<()> {
                 debug,
             )
             .await
-        }
-        Commands::GenerateVerifier {
-            vk_path,
-            verifier_path,
-        } => generate_verifier(vk_path, verifier_path).await,
+        },
     }
 }
 
