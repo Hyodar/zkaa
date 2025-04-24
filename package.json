@@ -6,6 +6,15 @@
   "author": "Hyodar",
   "license": "MIT",
   "dependencies": {
-    "circomlib": "^2.0.5"
+    "circomlib": "^2.0.5",
+    "zx": "^8.5.3"
+  },
+  "scripts": {
+    "compile-circuit": "npx zx scripts/compile_circuit.mjs",
+    "generate-input": "npx zx scripts/generate_input.mjs",
+    "generate-proof": "npx zx scripts/generate_proof.mjs",
+    "generate-verifier": "npx zx scripts/generate_verifier.mjs",
+    "generate-zkey": "npx zx scripts/generate_zkey.mjs",
+    "generate-zk-login-verifier": "npx zx scripts/generate_zk_login_verifier.mjs"
   }
 }
