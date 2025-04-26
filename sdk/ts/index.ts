@@ -17,6 +17,8 @@ import { chunkArray } from "@mysten/sui/dist/cjs/zklogin/utils";
 interface GenerateSignatureParams {
     /** Wagmi configuration object for RPC interactions. */
     rpcConfig: Readonly<WagmiConfig>;
+    /** The endpoint of the prover service. */
+    proverUrl?: string;
     /** Address of the ZkLoginRegistry contract. */
     registryAddress: Hex;
     /** The message payload (typically a hash) to be signed. */
@@ -47,6 +49,7 @@ interface GenerateSignatureParams {
 async function parseGenerateSignatureParams(params: GenerateSignatureParams): Promise<Required<GenerateSignatureParams>> {
     return {
         ...params,
+        proverUrl: params.proverUrl ?? DEV_PROVER_URL,
         expBlockStep: params.expBlockStep ?? DEFAULT_EXP_BLOCK_STEP,
         keyPair: params.keyPair ?? generateRandomKeyPair(),
         userSalt: params.userSalt ?? await params.handleGenerateUserSalt(),
@@ -69,6 +72,8 @@ interface GenerateSignatureResponse {
 interface GenerateZkLoginProofParams {
     /** Wagmi configuration object for RPC interactions. */
     rpcConfig: Readonly<WagmiConfig>;
+    /** The endpoint of the prover service. */
+    proverUrl?: string;
     /** Address of the ZkLoginRegistry contract. */
     registryAddress: Hex; // Needed to check current account state potentially? Or maybe not needed if we always generate? Let's keep for now.
     /** The unique identifier for the ZKLogin account. */
@@ -95,6 +100,7 @@ interface GenerateZkLoginProofParams {
 async function parseGenerateZkLoginProofParams(params: GenerateZkLoginProofParams): Promise<Required<GenerateZkLoginProofParams>> {
     return {
         ...params,
+        proverUrl: params.proverUrl ?? DEV_PROVER_URL,
         expBlockStep: params.expBlockStep ?? DEFAULT_EXP_BLOCK_STEP,
         keyPair: params.keyPair ?? generateRandomKeyPair(),
     };
@@ -352,6 +358,7 @@ async function callSuiProver(proverUrl: string, params: CallSuiProverParams): Pr
 export async function generateZkLoginProofParams(params: GenerateZkLoginProofParams): Promise<Proof> {
     const {
         rpcConfig,
+        proverUrl,
         keyPair,
         userSalt,
         expBlockStep,
@@ -388,7 +395,7 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
     const pubkeyBeLower = pubkeyBe % (2n ** 128n);
 
     // Call the Sui prover
-    const proverResponse = await callSuiProver(DEV_PROVER_URL, {
+    const proverResponse = await callSuiProver(proverUrl, {
         jwt,
         extendedEphemeralPublicKey: BigInt(getExtendedEphemeralPublicKey(keyPair.getPublicKey())),
         expBlock,
