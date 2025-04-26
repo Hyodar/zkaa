@@ -222,7 +222,7 @@ fn calculate_input_hash(zklogin_json_path: PathBuf, debug_mode: bool) -> Result<
     let iss_base64_f = hash_to_field(
         &iss_base64_biguints.as_slice(),
         BYTE_BIT_LEN,
-        MAX_ISS_LEN_B64 as u8,
+        PACK_WIDTH,
     )
     .map_err(|e| anyhow!("Failed to hash issuer base64: {}", e))?;
     let packed_iss_b64 = convert_base_bytes(&iss_base64_bytes, PACK_WIDTH)?;
@@ -281,7 +281,7 @@ fn calculate_input_hash(zklogin_json_path: PathBuf, debug_mode: bool) -> Result<
     let header_f = hash_to_field(
         &header_base64_biguints.as_slice(),
         BYTE_BIT_LEN,
-        MAX_HEADER_LEN as u8,
+        PACK_WIDTH,
     )
     .map_err(|e| anyhow!("Failed to hash header base64: {}", e))?;
     let packed_header_b64 = convert_base_bytes(&header_base64_bytes, PACK_WIDTH)?;
