@@ -5,7 +5,7 @@ import { generateNonce, generateRandomness, getExtendedEphemeralPublicKey, posei
 import { Secp256k1Keypair } from "@mysten/sui/keypairs/secp256k1";
 import { fromBase64 } from "@mysten/sui/utils";
 
-import { BN254_MODULUS, DEV_PROVER_URL, MAX_HEADER_LEN, MAX_ISS_LEN_B64, PACK_WIDTH, RSA_MODULUS_BIT_LEN, ZK_LOGIN_REGISTRY_ABI } from "./utils/constants";
+import { BN254_MODULUS, DEFAULT_EXP_BLOCK_STEP, DEV_PROVER_URL, MAX_HEADER_LEN, MAX_ISS_LEN_B64, PACK_WIDTH, RSA_MODULUS_BIT_LEN, ZK_LOGIN_REGISTRY_ABI } from "./utils/constants";
 import { bytesToHex, encodeAbiParameters, Hex, hexToBytes, keccak256, pad, stringToBytes, toBytes, toHex } from "viem";
 import { publicKeyToAddress } from "viem/utils";
 import { jwtDecode } from "jwt-decode";
@@ -40,6 +40,20 @@ interface GenerateSignatureParams {
 }
 
 /**
+ * Parses the generate signature parameters.
+ * @param params - The parameters to parse.
+ * @returns The parsed parameters.
+ */
+async function parseGenerateSignatureParams(params: GenerateSignatureParams): Promise<Required<GenerateSignatureParams>> {
+    return {
+        ...params,
+        expBlockStep: params.expBlockStep ?? DEFAULT_EXP_BLOCK_STEP,
+        keyPair: params.keyPair ?? generateRandomKeyPair(),
+        userSalt: params.userSalt ?? await params.handleGenerateUserSalt(),
+    };
+}
+
+/**
  * Response containing the generated ZKLogin signature and the keypair used.
  */
 interface GenerateSignatureResponse {
@@ -71,6 +85,19 @@ interface GenerateZkLoginProofParams {
     zkLoginCompatibilityCircuitZkeyPath: string;
     /** Async function to retrieve the JWT, given a nonce. */
     handleGetJwt: (nonce: string) => Promise<string>;
+}
+
+/**
+ * Parses the generate ZKLogin proof parameters.
+ * @param params - The parameters to parse.
+ * @returns The parsed parameters.
+ */
+async function parseGenerateZkLoginProofParams(params: GenerateZkLoginProofParams): Promise<Required<GenerateZkLoginProofParams>> {
+    return {
+        ...params,
+        expBlockStep: params.expBlockStep ?? DEFAULT_EXP_BLOCK_STEP,
+        keyPair: params.keyPair ?? generateRandomKeyPair(),
+    };
 }
 
 /**
@@ -332,14 +359,14 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
         zkLoginCompatibilityCircuitWasmPath,
         zkLoginCompatibilityCircuitZkeyPath,
         accountIdentifier: expectedAccountIdentifier, // Renamed for clarity
-    } = params;
+    } = await parseGenerateZkLoginProofParams(params);
 
     if (!validateUserSalt(userSalt)) {
         throw new Error("Invalid user salt provided for proof generation.");
     }
 
     const currentBlock = await getBlockNumber(rpcConfig);
-    const expBlock = Number(currentBlock + BigInt(expBlockStep ?? 100));
+    const expBlock = Number(currentBlock + BigInt(expBlockStep));
     const randomness = generateRandomness();
     const nonce = generateNonce(keyPair.getPublicKey(), expBlock, randomness);
 
@@ -465,13 +492,12 @@ export async function generateSignature(params: GenerateSignatureParams): Promis
         payload,
         accountIdentifier,
         expBlockStep,
-        keyPair: providedKeyPair, // Renamed for clarity
-        userSalt: providedUserSalt, // Renamed for clarity
+        keyPair,
+        userSalt,
         zkLoginCompatibilityCircuitWasmPath,
         zkLoginCompatibilityCircuitZkeyPath,
         handleGetJwt,
-        handleGenerateUserSalt,
-    } = params;
+    } = await parseGenerateSignatureParams(params);
 
     // 1. Check current account state
     const currentAccount = await readContract(rpcConfig, {
@@ -483,40 +509,22 @@ export async function generateSignature(params: GenerateSignatureParams): Promis
 
     // Account identifier is bytes32(0) if not found
     const accountExists = currentAccount.accountIdentifier !== pad('0x');
-    if (!accountExists && !providedUserSalt && !handleGenerateUserSalt) {
-        // If account doesn't exist, we MUST have a way to get a salt
-        throw new Error("Account not found and no userSalt or handleGenerateUserSalt provided.");
-    }
-
     const currentBlock = await getBlockNumber(rpcConfig);
 
     // 2. Determine if a new proof is needed
     const shouldCreateNewAccount = (() => {
         if (!accountExists) return true; // Account doesn't exist yet
-        if (!providedKeyPair) return true; // No keypair provided, assume rotation/creation
         if (currentAccount.expBlock < currentBlock) return true; // Current key expired
 
         // Check if provided keypair matches the registered one
-        const pubkeyHex = toHex(providedKeyPair.getPublicKey().toRawBytes());
+        const pubkeyHex = toHex(keyPair.getPublicKey().toRawBytes());
         const address = publicKeyToAddress(pubkeyHex);
         if (address !== currentAccount.ephAddress) return true; // Keypair mismatch
 
         return false; // Account exists, keypair provided matches and is not expired
     })();
 
-    // 3. Prepare Keypair and User Salt
-    const keyPair = providedKeyPair ?? generateRandomKeyPair();
-    let userSalt: bigint;
-
     if (shouldCreateNewAccount) {
-        if (providedUserSalt) {
-            userSalt = providedUserSalt;
-        } else if (handleGenerateUserSalt) {
-            userSalt = await handleGenerateUserSalt();
-        } else {
-            // This case should be caught earlier, but added for safety
-            throw new Error("User salt is required for new account/key rotation but none was provided or could be generated.");
-        }
         if (!validateUserSalt(userSalt)) {
             throw new Error("Invalid user salt provided or generated.");
         }

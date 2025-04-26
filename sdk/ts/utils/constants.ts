@@ -8,3 +8,5 @@ export const MAX_EXT_ISS_LEN = 165;
 export const MAX_ISS_LEN_B64 = 4 * (1 + MAX_EXT_ISS_LEN / 3);
 export const RSA_MODULUS_BIT_LEN = 2048;
 export const MODULUS_NUM_LIMBS = 16;
+export const DEFAULT_EXP_BLOCK_STEP = 100;
+
