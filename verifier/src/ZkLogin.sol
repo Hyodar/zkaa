@@ -899,7 +899,7 @@ library ZkLoginPacking {
 }
 
 library ZkLoginHashing {
-    uint256 constant BN254_MODULUS = 2 ** 254 - 2 ** 128 - 1;
+    uint256 constant BN254_MODULUS = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
 
     struct Hasher {
         uint256 digest;
