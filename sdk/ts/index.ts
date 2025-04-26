@@ -1,15 +1,13 @@
 import * as snarkjs from "snarkjs";
 
 import { getBlockNumber, readContract, Config as WagmiConfig } from "@wagmi/core";
-import { generateNonce, generateRandomness, getExtendedEphemeralPublicKey, poseidonHash } from "@mysten/sui/zklogin";
+import { generateNonce, generateRandomness, poseidonHash } from "@mysten/sui/zklogin";
 import { Secp256k1Keypair } from "@mysten/sui/keypairs/secp256k1";
-import { fromBase64 } from "@mysten/sui/utils";
 
-import { BN254_MODULUS, DEFAULT_EXP_BLOCK_STEP, DEV_PROVER_URL, MAX_HEADER_LEN, MAX_ISS_LEN_B64, PACK_WIDTH, RSA_MODULUS_BIT_LEN, ZK_LOGIN_REGISTRY_ABI } from "./utils/constants";
+import { BN254_MODULUS, DEFAULT_EXP_BLOCK_STEP, DEV_PROVER_URL, MAX_HEADER_LEN, MAX_ISS_LEN_B64, PACK_WIDTH, RSA_MODULUS_BIT_LEN, ZK_LOGIN_REGISTRY_ABI } from "./utils/constants.js";
 import { bytesToHex, encodeAbiParameters, Hex, hexToBytes, keccak256, pad, stringToBytes, toBytes, toHex } from "viem";
 import { publicKeyToAddress } from "viem/utils";
 import { jwtDecode } from "jwt-decode";
-import { chunkArray } from "@mysten/sui/dist/cjs/zklogin/utils";
 
 /**
  * Parameters required for generating a ZKLogin signature.
@@ -77,7 +75,7 @@ interface GenerateZkLoginProofParams {
     /** Address of the ZkLoginRegistry contract. */
     registryAddress: Hex; // Needed to check current account state potentially? Or maybe not needed if we always generate? Let's keep for now.
     /** The unique identifier for the ZKLogin account. */
-    accountIdentifier: Hex;
+    accountIdentifier: Hex | undefined;
     /** Number of blocks for which the ephemeral key should be valid. Defaults to 100. */
     expBlockStep?: number;
     /** The ephemeral keypair to generate the proof for. */
@@ -110,7 +108,7 @@ async function parseGenerateZkLoginProofParams(params: GenerateZkLoginProofParam
  * Generates a random Secp256k1 keypair.
  * @returns A new Secp256k1Keypair.
  */
-function generateRandomKeyPair() : Secp256k1Keypair {
+export function generateRandomKeyPair() : Secp256k1Keypair {
     return new Secp256k1Keypair();
 }
 
@@ -129,7 +127,7 @@ function validateUserSalt(userSalt: bigint) : boolean {
  * @param issB64 - The base64 encoded issuer string from the JWT.
  * @returns The account identifier (keccak256 hash).
  */
-function generateAccountIdentifier(userSalt: bigint, issB64: string) : string {
+function generateAccountIdentifier(userSalt: bigint, issB64: string) : Hex {
     if (!issB64) {
         throw new Error("Missing issB64 from JWT");
     }
@@ -218,7 +216,7 @@ interface Proof {
  * @param signature - The signature object to encode.
  * @returns The ABI-encoded signature as a Hex string.
  */
-function encodeSignature(signature: Signature): Hex {
+export function encodeSignature(signature: Signature): Hex {
     let encodedProof: Hex = "0x";
     if (signature.proof) {
         // Encode the inner Proof struct first
@@ -295,6 +293,7 @@ interface CallSuiProverResponse {
     };
     headerBase64: string; // Base64 encoded JWT header
     addressSeed: string; // Address seed derived from JWT and salt
+    extendedPublicKey: string; // Extended ephemeral public key
     modulus: string; // Base64 encoded RSA modulus (n)
     maxEpoch: number; // Corresponds to expBlock
 };
@@ -349,13 +348,21 @@ async function callSuiProver(proverUrl: string, params: CallSuiProverParams): Pr
 }
 
 /**
+ * Response containing the generated ZKLogin proof parameters.
+ */
+interface GenerateZkLoginProofParamsResponse {
+    proof: Proof;
+    accountIdentifier: Hex;
+}
+
+/**
  * Generates the ZKLogin proof parameters required for the `updateAccount` function in the registry.
  * This involves interacting with the Sui prover and generating a Poseidon proof.
  * @param params - Parameters required for proof generation.
  * @returns The generated Proof object.
  * @throws If any step of the proof generation fails.
  */
-export async function generateZkLoginProofParams(params: GenerateZkLoginProofParams): Promise<Proof> {
+export async function generateZkLoginProofParams(params: GenerateZkLoginProofParams): Promise<GenerateZkLoginProofParamsResponse> {
     const {
         rpcConfig,
         proverUrl,
@@ -397,7 +404,7 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
     // Call the Sui prover
     const proverResponse = await callSuiProver(proverUrl, {
         jwt,
-        extendedEphemeralPublicKey: BigInt(getExtendedEphemeralPublicKey(keyPair.getPublicKey())),
+        extendedEphemeralPublicKey: BigInt(toHex(keyPair.getPublicKey().toSuiBytes())),
         expBlock,
         jwtRandomness: BigInt(randomness),
         salt: userSalt,
@@ -406,7 +413,7 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
 
     // Validate account identifier derived from prover response
     const derivedAccountIdentifier = generateAccountIdentifier(userSalt, proverResponse.issBase64Details.value);
-    if (derivedAccountIdentifier !== expectedAccountIdentifier) {
+    if (expectedAccountIdentifier && derivedAccountIdentifier !== expectedAccountIdentifier) {
         console.error("Account identifier mismatch details:", {
             expected: expectedAccountIdentifier,
             derived: derivedAccountIdentifier,
@@ -417,7 +424,7 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
     }
 
     // Prepare inputs for Poseidon proof
-    const modulusBytes = fromBase64(proverResponse.modulus);
+    const modulusBytes = Buffer.from(proverResponse.modulus, "base64");
     const packedModulus = convertBase(modulusBytes, 8, RSA_MODULUS_BIT_LEN, 128); // Pack modulus for circuit
 
     const zkLoginHash = poseidonHash([
@@ -425,10 +432,10 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
         pubkeyBeLower,
         BigInt(proverResponse.addressSeed),
         BigInt(expBlock),
-        hashAsciiStringToField(proverResponse.issBase64Details.value, MAX_ISS_LEN_B64, PACK_WIDTH),
+        hashAsciiStringToField(proverResponse.issBase64Details.value, MAX_ISS_LEN_B64*8, PACK_WIDTH),
         BigInt(proverResponse.issBase64Details.indexMod4),
-        hashAsciiStringToField(proverResponse.headerBase64, MAX_HEADER_LEN, PACK_WIDTH),
-        hashToField(Array.from(modulusBytes).map(BigInt), 8, RSA_MODULUS_BIT_LEN, 128), // Use original bytes for zkLoginHash calculation
+        hashAsciiStringToField(proverResponse.headerBase64, MAX_HEADER_LEN*8, PACK_WIDTH),
+        hashToField(Array.from(modulusBytes).map(BigInt), 8, RSA_MODULUS_BIT_LEN, PACK_WIDTH), // Use original bytes for zkLoginHash calculation
     ]);
 
     // Recompute simple hash for consistency check (using packed inputs as the circuit does)
@@ -437,9 +444,9 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
         pubkeyBeLower,
         BigInt(proverResponse.addressSeed),
         BigInt(expBlock),
-        ...convertBase(asciiToBigIntArray(proverResponse.issBase64Details.value), 8, MAX_ISS_LEN_B64, PACK_WIDTH),
+        ...convertBase(asciiToBigIntArray(proverResponse.issBase64Details.value), 8, MAX_ISS_LEN_B64*8, PACK_WIDTH),
         BigInt(proverResponse.issBase64Details.indexMod4),
-        ...convertBase(asciiToBigIntArray(proverResponse.headerBase64), 8, MAX_HEADER_LEN, PACK_WIDTH),
+        ...convertBase(asciiToBigIntArray(proverResponse.headerBase64), 8, MAX_HEADER_LEN*8, PACK_WIDTH),
         ...packedModulus, // Use packed modulus for simple hash
     ]);
 
@@ -482,7 +489,10 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
         },
     };
 
-    return proof;
+    return {
+        proof,
+        accountIdentifier: derivedAccountIdentifier,
+    };
 }
 
 /**
@@ -543,7 +553,7 @@ export async function generateSignature(params: GenerateSignatureParams): Promis
     // 5. Generate Proof (if needed)
     let proof: Proof | undefined = undefined;
     if (shouldCreateNewAccount) {
-        proof = await generateZkLoginProofParams({
+        const { proof: proofParams, accountIdentifier: derivedAccountIdentifier } = await generateZkLoginProofParams({
             rpcConfig,
             registryAddress, // Pass through, though maybe removable later
             accountIdentifier,
@@ -554,6 +564,11 @@ export async function generateSignature(params: GenerateSignatureParams): Promis
             zkLoginCompatibilityCircuitZkeyPath,
             handleGetJwt,
         });
+        proof = proofParams;
+    
+        if (accountIdentifier !== derivedAccountIdentifier) {
+            throw new Error(`Account identifier mismatch during proof generation. Expected: ${accountIdentifier}, got: ${derivedAccountIdentifier}`);
+        }
     }
 
     // 6. Encode Final Signature
@@ -633,20 +648,18 @@ export async function generateSimplePoseidonProof(params: GenerateSimplePoseidon
     // Ensure the names match the circuit's signal names exactly.
     const inputs = {
         // Public inputs
-        zkLoginHash: params.public.zkLoginHash,
-        simplePoseidonHash: params.public.simplePoseidonHash,
+        expectedAllInputsHash: params.public.zkLoginHash,
+        expectedSimplePoseidonHash: params.public.simplePoseidonHash,
         // Private inputs
         ephemeralPublicKey1: params.private.ephemeralPublicKey1,
         ephemeralPublicKey2: params.private.ephemeralPublicKey2,
         maxEpoch: params.private.maxEpoch,
         addressSeed: params.private.addressSeed,
-        issuerBase64: params.private.issuerBase64,
+        issuerBase64: asciiToBigIntArray(params.private.issuerBase64, MAX_ISS_LEN_B64),
         indexMod4: params.private.indexMod4,
-        headerBase64: params.private.headerBase64,
+        headerBase64: asciiToBigIntArray(params.private.headerBase64, MAX_HEADER_LEN),
         modulus: params.private.modulus, // Pass the packed modulus array
     };
-
-    console.log("Generating Poseidon proof with inputs:", JSON.stringify(inputs, (_, v) => typeof v === 'bigint' ? v.toString() : v));
 
     const { proof, publicSignals } = await snarkjs.groth16.fullProve(
         inputs,
@@ -719,8 +732,12 @@ export function hashToField(input: bigint[], inputWidth: number, maxSize: number
  * @param input - The ASCII string.
  * @returns An array of BigInts.
  */
-export function asciiToBigIntArray(input: string): bigint[] {
-    return input.split("").map((char) => BigInt(char.charCodeAt(0)));
+export function asciiToBigIntArray(input: string, padLength: number = 0): bigint[] {
+    if (padLength > 0 && padLength < input.length) {
+        throw new Error("Pad length must be greater than or equal to input length.");
+    }
+    const padding = padLength > 0 ? Array(padLength - input.length).fill(0n) : [];
+    return input.split("").map((char) => BigInt(char.charCodeAt(0))).concat(padding);
 }
 
 /**
@@ -787,14 +804,30 @@ export function cumulativePoseidonHash(input: bigint[]): bigint {
     return val;
 }
 
+/**
+ * Chunks an array into smaller arrays of a specified size.
+ * From https://github.com/MystenLabs/ts-sdks/blob/eb91fbaae38f65f8bf7249b778a3c733edf8e612/packages/typescript/src/zklogin/utils.ts#L55
+ * @param array - The array to chunk.
+ * @param chunk_size - The size of each chunk.
+ * @returns An array of chunks.
+ */
+export function chunkArray<T>(array: T[], chunk_size: number): T[][] {
+	const chunks = Array(Math.ceil(array.length / chunk_size));
+	const revArray = array.reverse();
+	for (let i = 0; i < chunks.length; i++) {
+		chunks[i] = revArray.slice(i * chunk_size, (i + 1) * chunk_size).reverse();
+	}
+	return chunks.reverse();
+}
+
 // Export core functions and types
-export * from './utils/constants';
+export * from "./utils/constants.js";
 // Export necessary types/interfaces if they need to be used externally
 export type {
     GenerateSignatureParams,
     GenerateSignatureResponse,
     GenerateZkLoginProofParams,
-    Proof, // Export the main Proof type
+    Proof,
     Signature,
     PoseidonProof,
     JwtProof,

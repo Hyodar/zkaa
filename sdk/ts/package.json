@@ -5,6 +5,7 @@
     "description": "",
     "author": "Hyodar",
     "license": "MIT",
+    "type": "module",
     "dependencies": {
         "@mysten/sui": "^1.28.2",
         "@wagmi/core": "^2.17.0",
@@ -14,6 +15,7 @@
         "viem": "^2.28.0"
     },
     "devDependencies": {
+        "@types/node": "^22.15.2",
         "@types/snarkjs": "^0.7.9"
     }
 }
