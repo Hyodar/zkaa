@@ -58,6 +58,8 @@ library ZkLoginErrors {
     error JwtProofVerificationFailed(bytes reason);
     /// @notice Thrown when the Poseidon proof verification fails
     error PoseidonProofVerificationFailed(bytes reason);
+    /// @notice Thrown when a compressed public key is invalid
+    error InvalidEphemeralPubkey(uint256[2] ephemeralPubkey);
 }
 
 /**
@@ -698,8 +700,8 @@ library ZkLoginAccount {
      * @return The address
      */
     function _addressFromProofParams(ZkLogin.ProofParams calldata params) private pure returns (address) {
-        (ZkLoginSecp256k1.Pubkey calldata pubkey, bool ok) =
-            ZkLoginSecp256k1.pubkeyFromTupleCalldata(params.ephemeralPubkey);
+        (ZkLoginSecp256k1.Pubkey memory pubkey, bool ok) =
+            ZkLoginSecp256k1.pubkeyFromCircuitDataCalldata(params.ephemeralPubkey);
         if (!ok) {
             revert ZkLoginErrors.InvalidProofParamsEphemeralPubkey(params.ephemeralPubkey);
         }
@@ -736,10 +738,46 @@ library ZkLoginAccount {
 /**
  * @title ZkLoginSecp256k1
  * @notice Library for ECDSA operations in ZkLogin
- * @dev Provides functions for handling public keys
+ * @dev Provides functions for handling public keys.
+ *
+ * As seen in https://github.com/MystenLabs/ts-sdks/blob/eb91fbaae38f65f8bf7249b778a3c733edf8e612/packages/typescript/src/zklogin/nonce.ts#L27
+ * zkLogin uses two field elements to hold a public key that we can define
+ * as [upper, lower]. They are defined as follows:
+ * upper = pubkeyBE / 2^128
+ * lower = pubkeyBE % 2^128
+ *
+ * The pubkeyBE is the big-endian encoding of the public key following Sui's
+ * format, which embeds a prefix byte to indicate the key type. In the case of
+ * secp256k1, this prefix is 0x01, and the public key itself is the compressed
+ * version, which is parityPrefix || x-coordinate. parityPrefix is 0x02 if the
+ * y-coordinate is even, and 0x03 if it's odd.
+ *
+ * So, in the end, we have that
+ * pubkeyBE = 0x01 || parityPrefix || x-coordinate.
+ *
+ * This means that upper = 0x01 || parityPrefix || x-coordinate[31:16], and
+ * lower = x-coordinate[15:0].
+ *
+ * This means that to reconstruct the compressed public key, which we can
+ * define as { uint8 prefix, uint256 compressedPubkey }, we can do the
+ * following:
+ *
+ * prefix = uint8(upperBytes[14]);
+ * compressedPubkey = ((upper << 128) | lower);
+ *
+ * Provided that we validate the prefix and the bounds of the upper and lower
+ * field elements.
  */
 library ZkLoginSecp256k1 {
     uint256 constant P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F;
+
+    uint256 constant UPPER_LIMIT = type(uint144).max;
+    uint256 constant LOWER_LIMIT = type(uint128).max;
+    bytes1 constant UPPER_SUI_PREFIX_BYTE_SECP256K1 = 0x01;
+    uint256 constant UPPER_SUI_PREFIX_BYTE_IDX = 14;
+    uint256 constant UPPER_PREFIX_BYTE_IDX = 15;
+    uint256 constant PREFIX_Y_EVEN = 0x02;
+    uint256 constant PREFIX_Y_ODD = 0x03;
 
     /// @notice Public key structure
     struct Pubkey {
@@ -748,28 +786,128 @@ library ZkLoginSecp256k1 {
     }
 
     /**
+     * @notice Decode a compressed public key from circuit data
+     * @param data The circuit data
+     * @return prefix The prefix of the compressed public key
+     * @return compressedPubkey The compressed public key
+     * @return ok Whether the decompression was successful
+     */
+    function _compressedPubkeyFromCircuitData(uint256[2] calldata data)
+        private
+        pure
+        returns (uint8 prefix, uint256 compressedPubkey, bool ok)
+    {
+        uint256 upper = data[0];
+        uint256 lower = data[1];
+
+        prefix = uint8(bytes32(upper)[UPPER_PREFIX_BYTE_IDX]);
+
+        if (
+            (upper > UPPER_LIMIT || lower > LOWER_LIMIT)
+                || bytes32(upper)[UPPER_SUI_PREFIX_BYTE_IDX] != UPPER_SUI_PREFIX_BYTE_SECP256K1
+                || (prefix != PREFIX_Y_EVEN && prefix != PREFIX_Y_ODD)
+        ) {
+            return (0, 0, false);
+        }
+
+        ok = true;
+        // no need to mod data[1] because it's already less than 2^128
+        compressedPubkey = ((data[0] << 128) | data[1]);
+    }
+
+    /**
+     * @notice Modular exponentiation
+     * Source: https://github.com/androlo/standard-contracts/blob/master/contracts/src/crypto/ECCMath.sol
+     * @param base The base
+     * @param exponent The exponent
+     * @return The result of the modular exponentiation
+     */
+    function _modExp(uint256 base, uint256 exponent) private pure returns (uint256) {
+        if (base == 0) return 0;
+        if (exponent == 0) return 1;
+
+        uint256 r = 1;
+        uint256 mask = 2 ** 255;
+
+        /// @solidity memory-safe-assembly
+        assembly {
+            for {} gt(mask, 0) {} {
+                r := mulmod(mulmod(r, r, P), exp(base, iszero(iszero(and(exponent, mask)))), P)
+                r := mulmod(mulmod(r, r, P), exp(base, iszero(iszero(and(exponent, div(mask, 2))))), P)
+                r := mulmod(mulmod(r, r, P), exp(base, iszero(iszero(and(exponent, div(mask, 4))))), P)
+                r := mulmod(mulmod(r, r, P), exp(base, iszero(iszero(and(exponent, div(mask, 8))))), P)
+                mask := div(mask, 16)
+            }
+        }
+
+        return r;
+    }
+
+    /**
+     * @notice Decompress a compressed public key
+     * @param compressedPubkey The compressed public key to decompress
+     * @return pubkey The decompressed public key
+     * @return ok Whether the decompression was successful
+     */
+    function _decompressPubkey(uint8 prefix, uint256 compressedPubkey)
+        private
+        pure
+        returns (Pubkey memory pubkey, bool ok)
+    {
+        // Calculate x^3 + 7 mod P
+        // y^2 = x^3 + 7 (mod P)
+        uint256 xCubed = mulmod(compressedPubkey, compressedPubkey, P);
+        xCubed = mulmod(xCubed, compressedPubkey, P);
+        uint256 alpha = addmod(xCubed, 7, P);
+
+        // Calculate the modular square root y = alpha^((P+1)/4) mod P
+        // This works because P is prime and P % 4 == 3
+        uint256 beta = (P + 1) / 4;
+        uint256 y = _modExp(alpha, beta);
+
+        if (mulmod(y, y, P) != alpha) {
+            return (Pubkey(0, 0), false);
+        }
+
+        // Determine the parity of the calculated y
+        uint256 calculatedParity = y % 2;
+        // Determine the expected parity from the prefix
+        uint256 expectedParity;
+        if (prefix == PREFIX_Y_EVEN) {
+            expectedParity = 0;
+        } else if (prefix == PREFIX_Y_ODD) {
+            expectedParity = 1;
+        } else {
+            return (Pubkey(0, 0), false);
+        }
+
+        // If the calculated parity doesn't match the expected parity, use the other root (P - y)
+        if (calculatedParity != expectedParity) {
+            y = P - y;
+        }
+
+        ok = true;
+        pubkey.x = compressedPubkey;
+        pubkey.y = y;
+    }
+
+    /**
      * @notice Create a public key from bytes
      * @param data The bytes to convert
      * @return pubkey The created public key
-     * @return ok Whether the conversion was successful
+     * @return ok Whether the creation was successful
      */
-    function pubkeyFromTupleCalldata(uint256[2] calldata data)
+    function pubkeyFromCircuitDataCalldata(uint256[2] calldata data)
         internal
         pure
-        returns (Pubkey calldata pubkey, bool ok)
+        returns (Pubkey memory pubkey, bool ok)
     {
-        assembly {
-            pubkey := data
+        (uint8 prefix, uint256 compressedPubkey, bool compressionOk) = _compressedPubkeyFromCircuitData(data);
+        if (!compressionOk) {
+            return (Pubkey(0, 0), false);
         }
 
-        ok = validate(pubkey);
-
-        if (!ok) {
-            assembly {
-                pubkey := 0
-                ok := 0
-            }
-        }
+        (pubkey, ok) = _decompressPubkey(prefix, compressedPubkey);
     }
 
     /**
@@ -899,7 +1037,7 @@ library ZkLoginPacking {
 }
 
 library ZkLoginHashing {
-    uint256 constant BN254_MODULUS = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
+    uint256 constant BN254_MODULUS = 21888242871839275222246405745257275088696311157297823662689037894645226208583;
 
     struct Hasher {
         uint256 digest;
