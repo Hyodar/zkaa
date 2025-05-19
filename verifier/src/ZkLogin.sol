@@ -578,6 +578,7 @@ library ZkLoginProof {
 
     /**
      * @notice Pad a string to a specific length
+     * @dev This assumes a clean memory after the free memory pointer.
      * @param str The string to pad
      * @return The padded string
      */
@@ -586,7 +587,25 @@ library ZkLoginProof {
             return str;
         }
 
-        return string(abi.encodePacked(str, new bytes(length - bytes(str).length)));
+        string memory destStr = new string(length);
+
+        assembly {
+            let strLen := mload(str)
+            let padLen := sub(length, strLen)
+
+            let srcPtr := add(str, 0x20)
+            let destPtr := add(destStr, 0x20)
+
+            // Copy full words plus 1 if there are remaining bytes
+            // Rest of the allocated range is considered zero-ed already
+            let srcEndPtr := add(srcPtr, mul(add(div(strLen, 0x20), gt(mod(strLen, 0x20), 0)), 0x20))
+            for {} lt(srcPtr, srcEndPtr) {
+                srcPtr := add(srcPtr, 0x20)
+                destPtr := add(destPtr, 0x20)
+            } { mstore(destPtr, mload(srcPtr)) }
+        }
+
+        return destStr;
     }
 }
 
