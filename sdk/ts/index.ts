@@ -1,11 +1,11 @@
 import * as snarkjs from "snarkjs";
 
 import { getBlockNumber, readContract, Config as WagmiConfig } from "@wagmi/core";
-import { generateNonce, generateRandomness, poseidonHash } from "@mysten/sui/zklogin";
+import { genAddressSeed, generateNonce, generateRandomness, poseidonHash } from "@mysten/sui/zklogin";
 import { Secp256k1Keypair } from "@mysten/sui/keypairs/secp256k1";
 
-import { BN254_MODULUS, DEFAULT_EXP_BLOCK_STEP, DEV_PROVER_URL, MAX_HEADER_LEN, MAX_ISS_LEN_B64, PACK_WIDTH, RSA_MODULUS_BIT_LEN, ZK_LOGIN_REGISTRY_ABI } from "./utils/constants.js";
-import { bytesToHex, encodeAbiParameters, Hex, hexToBytes, keccak256, pad, stringToBytes, toBytes, toHex } from "viem";
+import { BN254_MODULUS, DEFAULT_EXP_BLOCK_STEP, DEV_PROVER_URL, MAX_HEADER_LEN, MAX_ISS_LEN_B64, PACK_WIDTH, RSA_MODULUS_BIT_LEN, ZK_LOGIN_REGISTRY_ABI, GOOGLE_OAUTH_CERTS } from "./utils/constants";
+import { Address, bytesToHex, encodeAbiParameters, Hex, hexToBytes, keccak256, pad, sliceHex, stringToBytes, toBytes, toHex, zeroAddress } from "viem";
 import { publicKeyToAddress } from "viem/utils";
 import { jwtDecode } from "jwt-decode";
 
@@ -22,7 +22,7 @@ interface GenerateSignatureParams {
     /** The message payload (typically a hash) to be signed. */
     payload: Hex;
     /** The unique identifier for the ZKLogin account. */
-    accountIdentifier: Hex;
+    accountIdentifier: Hex | undefined;
     /** Number of blocks for which the ephemeral key should be valid. Defaults to 100. */
     expBlockStep?: number;
     /** Optional pre-generated ephemeral keypair. If not provided, a new one will be generated. */
@@ -37,6 +37,10 @@ interface GenerateSignatureParams {
     handleGetJwt: (nonce: string) => Promise<string>;
     /** Async function to generate the user salt if not provided. */
     handleGenerateUserSalt: () => Promise<bigint>;
+    /** Async function to handle signing a message. If not provided, the usual keyPair.sign method will be used. */
+    handleSignMessage?: (keyPair: Secp256k1Keypair, message: Uint8Array<ArrayBufferLike>) => Promise<Uint8Array<ArrayBufferLike>>;
+    /** Async function to generate the 16-bytes randomness. If not provided, a default implementation will be used. */
+    handleGenerateRandomnessB64?: () => Promise<string>;
 }
 
 /**
@@ -51,6 +55,12 @@ async function parseGenerateSignatureParams(params: GenerateSignatureParams): Pr
         expBlockStep: params.expBlockStep ?? DEFAULT_EXP_BLOCK_STEP,
         keyPair: params.keyPair ?? generateRandomKeyPair(),
         userSalt: params.userSalt ?? await params.handleGenerateUserSalt(),
+        handleSignMessage: params.handleSignMessage ?? (async (keyPair: Secp256k1Keypair, message: Uint8Array<ArrayBufferLike>) => {
+            return await keyPair.sign(message);
+        }),
+        handleGenerateRandomnessB64: params.handleGenerateRandomnessB64 ?? (async () => {
+            return generateRandomness();
+        }),
     };
 }
 
@@ -60,8 +70,14 @@ async function parseGenerateSignatureParams(params: GenerateSignatureParams): Pr
 interface GenerateSignatureResponse {
     /** The encoded ZKLogin signature (including optional proof). */
     signature: Hex;
+    /** The ephemeral signature. */
+    ephemeralSignature: Hex;
+    /** The proof. */
+    proof?: Proof;
     /** The ephemeral keypair used for the signature. */
     keyPair: Secp256k1Keypair;
+    /** Account identifier used for the signature. */
+    accountIdentifier: Hex;
 }
 
 /**
@@ -88,6 +104,8 @@ interface GenerateZkLoginProofParams {
     zkLoginCompatibilityCircuitZkeyPath: string;
     /** Async function to retrieve the JWT, given a nonce. */
     handleGetJwt: (nonce: string) => Promise<string>;
+    /** Async function to generate the 16-bytes randomness. If not provided, a default implementation will be used. */
+    handleGenerateRandomnessB64?: () => Promise<string>;
 }
 
 /**
@@ -101,6 +119,9 @@ async function parseGenerateZkLoginProofParams(params: GenerateZkLoginProofParam
         proverUrl: params.proverUrl ?? DEV_PROVER_URL,
         expBlockStep: params.expBlockStep ?? DEFAULT_EXP_BLOCK_STEP,
         keyPair: params.keyPair ?? generateRandomKeyPair(),
+        handleGenerateRandomnessB64: params.handleGenerateRandomnessB64 ?? (async () => {
+            return generateRandomness();
+        }),
     };
 }
 
@@ -211,6 +232,70 @@ interface Proof {
     params: ProofParams;
 }
 
+export function encodeProof(proof: Proof, slice: boolean = true): Hex {
+    console.log("encodeProof", proof, slice, sliceHex(encodeAbiParameters([
+        { name: "proof", type: "tuple", components: [
+            { name: "poseidonProof", type: "tuple", components: [
+                { name: "a", type: "uint256[2]" },
+                { name: "b", type: "uint256[2][2]" },
+                { name: "c", type: "uint256[2]" },
+                { name: "pubSignals", type: "uint256[2]" },
+            ]},
+            { name: "jwtProof", type: "tuple", components: [
+                { name: "a", type: "uint256[2]" },
+                { name: "b", type: "uint256[2][2]" },
+                { name: "c", type: "uint256[2]" },
+                { name: "pubSignals", type: "uint256[1]" },
+            ]},
+            { name: "params", type: "tuple", components: [
+                { name: "ephemeralPubkey", type: "uint256[2]" },
+                { name: "addressSeed", type: "uint256" },
+                { name: "issB64", type: "string" },
+                { name: "issIndexInPayloadMod4", type: "uint8" },
+                { name: "headerB64", type: "string" },
+                { name: "expBlock", type: "uint64" },
+                { name: "modulus", type: "uint256[]" },
+                { name: "headerKidHint", type: "tuple", components: [
+                    { name: "beforeKid", type: "string" },
+                    { name: "kid", type: "string" },
+                    { name: "afterKid", type: "string" },
+                ]},
+            ]},
+        ]},
+    ], [proof]), slice ? 32 : 0));
+
+    return sliceHex(encodeAbiParameters([
+        { name: "proof", type: "tuple", components: [
+            { name: "poseidonProof", type: "tuple", components: [
+                { name: "a", type: "uint256[2]" },
+                { name: "b", type: "uint256[2][2]" },
+                { name: "c", type: "uint256[2]" },
+                { name: "pubSignals", type: "uint256[2]" },
+            ]},
+            { name: "jwtProof", type: "tuple", components: [
+                { name: "a", type: "uint256[2]" },
+                { name: "b", type: "uint256[2][2]" },
+                { name: "c", type: "uint256[2]" },
+                { name: "pubSignals", type: "uint256[1]" },
+            ]},
+            { name: "params", type: "tuple", components: [
+                { name: "ephemeralPubkey", type: "uint256[2]" },
+                { name: "addressSeed", type: "uint256" },
+                { name: "issB64", type: "string" },
+                { name: "issIndexInPayloadMod4", type: "uint8" },
+                { name: "headerB64", type: "string" },
+                { name: "expBlock", type: "uint64" },
+                { name: "modulus", type: "uint256[]" },
+                { name: "headerKidHint", type: "tuple", components: [
+                    { name: "beforeKid", type: "string" },
+                    { name: "kid", type: "string" },
+                    { name: "afterKid", type: "string" },
+                ]},
+            ]},
+        ]},
+    ], [proof]), slice ? 32 : 0);
+}
+
 /**
  * Encodes the ZKLogin signature (including optional proof) into ABI-encoded bytes.
  * @param signature - The signature object to encode.
@@ -220,37 +305,18 @@ export function encodeSignature(signature: Signature): Hex {
     let encodedProof: Hex = "0x";
     if (signature.proof) {
         // Encode the inner Proof struct first
-        encodedProof = encodeAbiParameters([
-            { name: "proof", type: "tuple", components: [
-                { name: "poseidonProof", type: "tuple", components: [
-                    { name: "a", type: "uint256[2]" },
-                    { name: "b", type: "uint256[2][2]" },
-                    { name: "c", type: "uint256[2]" },
-                    { name: "pubSignals", type: "uint256[2]" },
-                ]},
-                { name: "jwtProof", type: "tuple", components: [
-                    { name: "a", type: "uint256[2]" },
-                    { name: "b", type: "uint256[2][2]" },
-                    { name: "c", type: "uint256[2]" },
-                    { name: "pubSignals", type: "uint256[1]" },
-                ]},
-                { name: "params", type: "tuple", components: [
-                    { name: "ephemeralPubkey", type: "uint256[2]" },
-                    { name: "addressSeed", type: "uint256" },
-                    { name: "issB64", type: "string" },
-                    { name: "issIndexInPayloadMod4", type: "uint8" },
-                    { name: "headerB64", type: "string" },
-                    { name: "expBlock", type: "uint64" },
-                    { name: "modulus", type: "uint256[]" },
-                    { name: "headerKidHint", type: "tuple", components: [
-                        { name: "beforeKid", type: "string" },
-                        { name: "kid", type: "string" },
-                        { name: "afterKid", type: "string" },
-                    ]},
-                ]},
-            ]},
-        ], [signature.proof]);
+        encodedProof = encodeProof(signature.proof, false);
     }
+
+    console.log("encodeSignature", signature, encodeAbiParameters([
+        { name: "ephemeralSignature", type: "bytes" },
+        { name: "proof", type: "tuple", components: [ // This matches the ProofOption struct in Solidity
+            { name: "optionalEncodedProof", type: "bytes" },
+        ]},
+    ], [
+        signature.ephemeralSignature,
+        { optionalEncodedProof: encodedProof }, // Wrap the encoded proof
+    ]));
 
     // Encode the outer Signature struct
     return (
@@ -292,10 +358,6 @@ interface CallSuiProverResponse {
         indexMod4: number; // Index of issuer claim in payload mod 4
     };
     headerBase64: string; // Base64 encoded JWT header
-    addressSeed: string; // Address seed derived from JWT and salt
-    extendedPublicKey: string; // Extended ephemeral public key
-    modulus: string; // Base64 encoded RSA modulus (n)
-    maxEpoch: number; // Corresponds to expBlock
 };
 
 /**
@@ -309,7 +371,7 @@ async function callSuiProver(proverUrl: string, params: CallSuiProverParams): Pr
     const payload = {
         jwt: params.jwt,
         extendedEphemeralPublicKey: params.extendedEphemeralPublicKey.toString(),
-        expBlock: params.expBlock,
+        maxEpoch: params.expBlock,
         jwtRandomness: params.jwtRandomness.toString(),
         salt: params.salt.toString(),
         keyClaimName: params.keyClaimName,
@@ -370,6 +432,7 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
         userSalt,
         expBlockStep,
         handleGetJwt,
+        handleGenerateRandomnessB64,
         zkLoginCompatibilityCircuitWasmPath,
         zkLoginCompatibilityCircuitZkeyPath,
         accountIdentifier: expectedAccountIdentifier, // Renamed for clarity
@@ -381,25 +444,18 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
 
     const currentBlock = await getBlockNumber(rpcConfig);
     const expBlock = Number(currentBlock + BigInt(expBlockStep));
-    const randomness = generateRandomness();
+    const randomness = await handleGenerateRandomnessB64();
+    console.log("nonce", keyPair.getPublicKey().toBase64(), expBlock, randomness);
     const nonce = generateNonce(keyPair.getPublicKey(), expBlock, randomness);
 
     const jwt = await handleGetJwt(nonce);
-    const decodedJwtHeader = jwtDecode(jwt, { header: true });
-
-    // Extract kid and surrounding parts for the hint
-    const decodedJwtHeaderString = JSON.stringify(decodedJwtHeader);
-    const match = decodedJwtHeaderString.match(/^(.*)"kid":"([^"]*)"(.*)$/);
-    if (!match) {
-        throw new Error("Could not extract kid from JWT header");
-    }
-    const [, beforeKid, kid, afterKid] = match;
-    const headerKidHint = { beforeKid, kid, afterKid };
 
     const pubkeyBeBytes = keyPair.getPublicKey().toSuiBytes(); // Get Buffer/Uint8Array
     const pubkeyBe = BigInt(toHex(pubkeyBeBytes)); // Convert to bigint
     const pubkeyBeUpper = pubkeyBe / (2n ** 128n);
     const pubkeyBeLower = pubkeyBe % (2n ** 128n);
+
+    console.log("pubkeyBeBytes", pubkeyBeBytes);
 
     // Call the Sui prover
     const proverResponse = await callSuiProver(proverUrl, {
@@ -423,14 +479,39 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
         throw new Error("Account identifier derived from JWT/salt does not match the expected identifier.");
     }
 
+    const decodedJwtHeader = jwtDecode(jwt, { header: true });
+    console.log("decodedJwtHeader", decodedJwtHeader);
+
+    // Extract kid and surrounding parts for the hint
+    const decodedJwtHeaderString = JSON.stringify(decodedJwtHeader);
+    const match = decodedJwtHeaderString.match(/^(.*)"kid":"([^"]*)"(.*)$/);
+    if (!match) {
+        throw new Error("Could not extract kid from JWT header");
+    }
+    const [, beforeKid, kid, afterKid] = match;
+    const headerKidHint = { beforeKid, kid, afterKid };
+
+    const modulus = GOOGLE_OAUTH_CERTS.keys.find(key => key.kid === decodedJwtHeader.kid)?.n;
+    if (!modulus) {
+        throw new Error("Could not find modulus for kid: " + decodedJwtHeader.kid);
+    }
+
     // Prepare inputs for Poseidon proof
-    const modulusBytes = Buffer.from(proverResponse.modulus, "base64");
+    const modulusBytes = Buffer.from(modulus, "base64");
     const packedModulus = convertBase(modulusBytes, 8, RSA_MODULUS_BIT_LEN, 128); // Pack modulus for circuit
+
+    const decodedJwt = jwtDecode(jwt);
+    const addressSeed: string = genAddressSeed(
+        BigInt(userSalt),
+        "sub",
+        decodedJwt.sub as string,
+        decodedJwt.aud as string
+      ).toString();
 
     const zkLoginHash = poseidonHash([
         pubkeyBeUpper,
         pubkeyBeLower,
-        BigInt(proverResponse.addressSeed),
+        BigInt(addressSeed),
         BigInt(expBlock),
         hashAsciiStringToField(proverResponse.issBase64Details.value, MAX_ISS_LEN_B64*8, PACK_WIDTH),
         BigInt(proverResponse.issBase64Details.indexMod4),
@@ -442,7 +523,7 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
     const simplePoseidonHash = cumulativePoseidonHash([
         pubkeyBeUpper,
         pubkeyBeLower,
-        BigInt(proverResponse.addressSeed),
+        BigInt(addressSeed),
         BigInt(expBlock),
         ...convertBase(asciiToBigIntArray(proverResponse.issBase64Details.value), 8, MAX_ISS_LEN_B64*8, PACK_WIDTH),
         BigInt(proverResponse.issBase64Details.indexMod4),
@@ -459,8 +540,8 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
         private: {
             ephemeralPublicKey1: pubkeyBeUpper,
             ephemeralPublicKey2: pubkeyBeLower,
-            addressSeed: BigInt(proverResponse.addressSeed),
-            maxEpoch: proverResponse.maxEpoch, // Corresponds to expBlock
+            addressSeed: BigInt(addressSeed),
+            maxEpoch: expBlock, // Corresponds to expBlock
             issuerBase64: proverResponse.issBase64Details.value,
             indexMod4: proverResponse.issBase64Details.indexMod4,
             headerBase64: proverResponse.headerBase64,
@@ -479,7 +560,7 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
         jwtProof,
         params: {
             ephemeralPubkey: [pubkeyBeUpper, pubkeyBeLower],
-            addressSeed: BigInt(proverResponse.addressSeed),
+            addressSeed: BigInt(addressSeed),
             issB64: proverResponse.issBase64Details.value,
             issIndexInPayloadMod4: proverResponse.issBase64Details.indexMod4,
             headerB64: proverResponse.headerBase64,
@@ -488,6 +569,8 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
             headerKidHint,
         },
     };
+
+    console.log("proof", proof);
 
     return {
         proof,
@@ -507,36 +590,49 @@ export async function generateSignature(params: GenerateSignatureParams): Promis
         rpcConfig,
         registryAddress,
         payload,
-        accountIdentifier,
+        accountIdentifier: paramsAccountIdentifier,
         expBlockStep,
         keyPair,
         userSalt,
         zkLoginCompatibilityCircuitWasmPath,
         zkLoginCompatibilityCircuitZkeyPath,
         handleGetJwt,
+        handleSignMessage,
+        handleGenerateRandomnessB64,
     } = await parseGenerateSignatureParams(params);
 
-    // 1. Check current account state
-    const currentAccount = await readContract(rpcConfig, {
-        address: registryAddress,
-        abi: ZK_LOGIN_REGISTRY_ABI,
-        functionName: "getAccount",
-        args: [accountIdentifier],
-    });
+    let accountIdentifier = paramsAccountIdentifier;
 
-    // Account identifier is bytes32(0) if not found
-    const accountExists = currentAccount.accountIdentifier !== pad('0x');
+    // 1. Check current account state
+    let accountExists = false;
+    let expBlock = 0;
+    let ephAddress: Address = zeroAddress;
+    if (accountIdentifier) {
+        const currentAccount = await readContract(rpcConfig, {
+            address: registryAddress,
+            abi: ZK_LOGIN_REGISTRY_ABI,
+            functionName: "getAccount",
+            args: [accountIdentifier],
+        });
+
+        expBlock = Number(currentAccount.expBlock);
+        ephAddress = currentAccount.ephAddress;
+
+        // Account identifier is bytes32(0) if not found
+        accountExists = currentAccount.accountIdentifier !== pad('0x');
+    }
+
     const currentBlock = await getBlockNumber(rpcConfig);
 
     // 2. Determine if a new proof is needed
     const shouldCreateNewAccount = (() => {
         if (!accountExists) return true; // Account doesn't exist yet
-        if (currentAccount.expBlock < currentBlock) return true; // Current key expired
+        if (expBlock < currentBlock) return true; // Current key expired
 
         // Check if provided keypair matches the registered one
         const pubkeyHex = toHex(keyPair.getPublicKey().toRawBytes());
         const address = publicKeyToAddress(pubkeyHex);
-        if (address !== currentAccount.ephAddress) return true; // Keypair mismatch
+        if (ephAddress === zeroAddress || address !== ephAddress) return true; // Keypair mismatch
 
         return false; // Account exists, keypair provided matches and is not expired
     })();
@@ -548,7 +644,7 @@ export async function generateSignature(params: GenerateSignatureParams): Promis
     }
 
     // 4. Generate Ephemeral Signature (always needed)
-    const ephemeralSignature = bytesToHex(await keyPair.sign(hexToBytes(payload)));
+    const ephemeralSignature = bytesToHex(await handleSignMessage(keyPair, hexToBytes(payload)));
 
     // 5. Generate Proof (if needed)
     let proof: Proof | undefined = undefined;
@@ -563,12 +659,15 @@ export async function generateSignature(params: GenerateSignatureParams): Promis
             zkLoginCompatibilityCircuitWasmPath,
             zkLoginCompatibilityCircuitZkeyPath,
             handleGetJwt,
+            handleGenerateRandomnessB64,
         });
         proof = proofParams;
     
-        if (accountIdentifier !== derivedAccountIdentifier) {
+        if (accountIdentifier && accountIdentifier !== derivedAccountIdentifier) {
             throw new Error(`Account identifier mismatch during proof generation. Expected: ${accountIdentifier}, got: ${derivedAccountIdentifier}`);
         }
+
+        accountIdentifier = derivedAccountIdentifier;
     }
 
     // 6. Encode Final Signature
@@ -578,8 +677,11 @@ export async function generateSignature(params: GenerateSignatureParams): Promis
     });
 
     return {
-        signature,
+        signature: signature,
+        ephemeralSignature,
+        proof,
         keyPair,
+        accountIdentifier: accountIdentifier!,
     };
 }
 
@@ -821,7 +923,7 @@ export function chunkArray<T>(array: T[], chunk_size: number): T[][] {
 }
 
 // Export core functions and types
-export * from "./utils/constants.js";
+export * from "./utils/constants";
 // Export necessary types/interfaces if they need to be used externally
 export type {
     GenerateSignatureParams,
