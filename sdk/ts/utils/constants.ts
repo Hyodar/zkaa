@@ -12,20 +12,20 @@ export const DEFAULT_EXP_BLOCK_STEP = 100;
 export const GOOGLE_OAUTH_CERTS = {
     "keys": [
         {
-            "kty": "RSA",
             "use": "sig",
             "e": "AQAB",
-            "n": "u4iUh27zU1-gEDT4Mh3dvAIi-F8GVi70EogmEpAIbTcVzPbK6vty_bpGsj5j2A8FzBDCIvhyRTdULAPEUHt3W1BraI23c1YUOjWD8rKqvy4Uf2mAuvdHTRE9OZPpRD2lLnBWylj2rVKhdl1IZi_CzvOyL6G6UhwYTlVeWR2houA1o8o3WUBC26SkXpH6mQrueCAPqfyJRumZToiIqnpGb0mfdHPRVE0IT_0OLZjpG-lLldFu4sUPbEgp-hr6kVXYY2-Mh_LuRwFcdhBArjo6X5P3jlIbyOuabuj79nNsIJ-qZEwRqn5lL_wddZ8-3-3sfGgu5t8i-YECOcECPLhbzw",
-            "alg": "RS256",
-            "kid": "e14c37d6e5c756e8b72fdb5004c0cc356337924e"
+            "kty": "RSA",
+            "kid": "bb43469594451820148b339c588aede305103919",
+            "n": "s9s2WkplZRxGVqfBk8o2jvr664mU7bdBB-YesCzBjlHYJetgAt_kKEPEmHmTlget39m02MW_YqDmyu6foDw8xcjnIcXUplHG3klEBHvtctHbP6SYwBiG-5Y3fqyen8JtqstkWXOFfSqVVot7rVSCSwPqtw-zToCXi_47MEuIFALmSLuOzVkk4POHWi7jGrieBxHNcs_xHTKngd0xO4ZpjscYMkdGbBO9-Q_VBEEW3ZtE6Ac34H7f_EF45kGBFSBdyFJjvuYpyXrsNvxZK1pE_snDuStPS95rajzqDhAckTryStCu6uuL02rPifIS-8JFUSceZiSYsbRVGkb5xTbQIQ",
+            "alg": "RS256"
         },
         {
-            "use": "sig",
-            "n": "reAiA0pMszU7kbDpPS_zEUt3GSvs1nEgXdydY4mEoQvvGtyP9t48KzyE4MNQIEvH-HaanUREEfA_FRH5Ybgbkdp4XPA-1EZ-CeykXX_8MeKUoUPI7wxkEsNiK4vNOVGm1kvenMO4YzbU9AUmOVyAnBPgaza3hlxchyIjGUZVytetMtvr_VWQgBgicdwotVCc4PjOU8rCRl7RMldrVXV98H2zWev1ZAfLYLYE_NxqGfIbWxqZToX30eNrbyvJe4OjXc_jyK136KpC5rB9rKUhH3XFW7TSRIT5ZpibwZnipT34qErW1emj5Wg5mTEb2QjS9QmdEjmDvk_RgLb4v3Cn_Q",
-            "e": "AQAB",
             "kty": "RSA",
+            "use": "sig",
             "alg": "RS256",
-            "kid": "660ef3b9784bdf56ebe859f577f7fb2e8c1ceffb"
+            "n": "sSSDYs52SUnYehxOV-G_eQ47SmM8m9ubTUU0K24LpNHk7j4ICM-PreBi_npBfxy7kAoBr5KS_Dp2FAR32ji7ey42JtzE-xrkzAI1FmbL5VmxR2D3JtK4S9Kytd5d8xcNdsBdAHEmoQyjjAafLBnx-HwGJe0C7G3VJZXOu4-kKVv4rqwln-PuMlwFz9DNr4uBUgvtqmBPSXdAjRskbMJCo4eWrRXczQerd5noQAQoZmRNFS18FccDct4efuT49pH7BAhy5YHfAFv8vMgCpRhqd2VADYJfBVlJ8wKMCC-8yzckLj9V2UQZSOmJ3IoBovnF02EN0uL0bYMunVvm0YWPrQ",
+            "e": "AQAB",
+            "kid": "0d8a67399e7882acae7d7f68b2280256a796a582"
         }
     ]
 };
