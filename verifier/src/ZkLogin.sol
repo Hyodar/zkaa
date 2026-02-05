@@ -11,55 +11,55 @@ import {PoseidonT3} from "./external/PoseidonT3.sol";
  */
 library ZkLoginErrors {
     /// @notice Thrown when an ephemeral address has expired
-    error ExpiredEphAddress(uint64 expBlock, uint64 currentBlock);
+    error ExpiredEphAddress(uint64 expBlock, uint64 currentBlock); // 0x441aaff8
     /// @notice Thrown when a JWT proof verification fails
-    error InvalidJwtProof();
+    error InvalidJwtProof(); // 0x8bfc4419
     /// @notice Thrown when a Poseidon proof verification fails
-    error InvalidPoseidonProof();
+    error InvalidPoseidonProof(); // 0x5d6f11fb
     /// @notice Thrown when a Poseidon proof zkLogin hash doesn't match
-    error InvalidPoseidonProofZkLoginHash(uint256 expected, uint256 actual);
+    error InvalidPoseidonProofZkLoginHash(uint256 expected, uint256 actual); // 0x5a90eecd
     /// @notice Thrown when a Poseidon proof simple hash doesn't match
-    error InvalidPoseidonProofSimpleHash(uint256 expected, uint256 actual);
+    error InvalidPoseidonProofSimpleHash(uint256 expected, uint256 actual); // 0x596a3b63
     /// @notice Thrown when account identifiers don't match
     error InvalidAccountIdentifier(
         ZkLogin.AccountIdentifier newAccountIdentifier, ZkLogin.AccountIdentifier oldAccountIdentifier
-    );
+    ); // 0x7cc8a142
     /// @notice Thrown when an ephemeral signature is invalid
-    error InvalidEphemeralSignature();
+    error InvalidEphemeralSignature(); // 0x36ab6d51
     /// @notice Thrown when the signer of an ephemeral signature doesn't match the expected address
-    error InvalidEphemeralSignatureSigner(address expected, address actual);
+    error InvalidEphemeralSignatureSigner(address expected, address actual); // 0xafa05cbb
     /// @notice Thrown when the ephemeral public key in proof params is invalid
-    error InvalidProofParamsEphemeralPubkey(uint256[2] ephemeralPubkey);
+    error InvalidProofParamsEphemeralPubkey(uint256[2] ephemeralPubkey); // 0x373541cc
     /// @notice Thrown when the address seed in proof params is invalid
-    error InvalidProofParamsAddressSeed(uint256 addressSeed);
+    error InvalidProofParamsAddressSeed(uint256 addressSeed); // 0xf9e4f03e
     /// @notice Thrown when the issuer base64 string in proof params is invalid
-    error InvalidProofParamsIssB64(string issB64);
+    error InvalidProofParamsIssB64(string issB64); // 0x0d855593
     /// @notice Thrown when the issuer index in payload mod 4 is invalid
-    error InvalidProofParamsIssIndexInPayloadMod4(uint8 issIndexInPayloadMod4);
+    error InvalidProofParamsIssIndexInPayloadMod4(uint8 issIndexInPayloadMod4); // 0x56eee244
     /// @notice Thrown when the header base64 string in proof params is invalid
-    error InvalidProofParamsHeaderB64(string headerB64);
+    error InvalidProofParamsHeaderB64(string headerB64); // 0xf5247fc5
     /// @notice Thrown when the expiration block in proof params is invalid
-    error InvalidProofParamsExpBlock(uint64 expBlock);
+    error InvalidProofParamsExpBlock(uint64 expBlock); // 0x33f2a683
     /// @notice Thrown when the modulus value in proof params is invalid
-    error InvalidProofParamsModulusValue(uint256 index, uint256 value);
+    error InvalidProofParamsModulusValue(uint256 index, uint256 value); // 0x68158464
     /// @notice Thrown when the modulus length in proof params is invalid
-    error InvalidProofParamsModulusLength(uint256 length);
+    error InvalidProofParamsModulusLength(uint256 length); // 0xfed083ad
     /// @notice Thrown when the modulus doesn't match the oracle JWK
-    error InvalidProofParamsModulusMismatch();
+    error InvalidProofParamsModulusMismatch(); // 0x06e0283c
     /// @notice Unknown provider
-    error UnknownProvider(string issB64, string kid);
+    error UnknownProvider(string issB64, string kid); // 0xfdad18d7
     /// @notice Thrown when unwrapping a proof option that is None
-    error ProofOptionUnwrapFailed();
+    error ProofOptionUnwrapFailed(); // 0x6ebb97ea
     /// @notice Thrown when a BN254 value is out of bounds
-    error BN254ValueOutOfBounds(uint256 value);
+    error BN254ValueOutOfBounds(uint256 value); // 0x501f9998
     /// @notice Thrown when a kid decoding fails
-    error KidDecodingFailed(string headerB64);
+    error KidDecodingFailed(string headerB64); // 0xa61e4ac8
     /// @notice Thrown when the JWT proof verification fails
-    error JwtProofVerificationFailed(bytes reason);
+    error JwtProofVerificationFailed(bytes reason); // 0x0dd2e62c
     /// @notice Thrown when the Poseidon proof verification fails
-    error PoseidonProofVerificationFailed(bytes reason);
+    error PoseidonProofVerificationFailed(bytes reason); // 0x566d8b5a
     /// @notice Thrown when a compressed public key is invalid
-    error InvalidEphemeralPubkey(uint256[2] ephemeralPubkey);
+    error InvalidEphemeralPubkey(uint256[2] ephemeralPubkey); // 0xeac9fcc7
 }
 
 /**
@@ -508,7 +508,7 @@ library ZkLoginProof {
      * @param data The calldata to parse
      * @return proof The parsed proof
      */
-    function parseCalldata(bytes calldata data) internal pure returns (ZkLogin.Proof memory proof) {
+    function parseCalldata(bytes calldata data) internal pure returns (ZkLogin.Proof calldata proof) {
         assembly {
             proof := data.offset
         }
@@ -526,9 +526,15 @@ library ZkLoginProof {
         hasher.update(proof.params.ephemeralPubkey[1]);
         hasher.update(proof.params.addressSeed);
         hasher.update(proof.params.expBlock);
-        hasher.update(ZkLoginPacking.packBytes(bytes(proof.params.issB64)));
+        hasher.update(
+            ZkLoginPacking.packBytes(bytes(_padString(proof.params.issB64, ZkLoginProofParams.MAX_ISSUER_B64_LENGTH)))
+        );
         hasher.update(proof.params.issIndexInPayloadMod4);
-        hasher.update(ZkLoginPacking.packBytes(bytes(proof.params.headerB64)));
+        hasher.update(
+            ZkLoginPacking.packBytes(
+                bytes(_padString(proof.params.headerB64, ZkLoginProofParams.MAX_HEADER_B64_LENGTH))
+            )
+        );
         hasher.update(proof.params.modulus);
 
         return hasher.finalize();
@@ -569,6 +575,38 @@ library ZkLoginProof {
             revert ZkLoginErrors.PoseidonProofVerificationFailed(reason);
         }
     }
+
+    /**
+     * @notice Pad a string to a specific length
+     * @dev This assumes a clean memory after the free memory pointer.
+     * @param str The string to pad
+     * @return The padded string
+     */
+    function _padString(string memory str, uint256 length) internal pure returns (string memory) {
+        if (bytes(str).length >= length) {
+            return str;
+        }
+
+        string memory destStr = new string(length);
+
+        assembly {
+            let strLen := mload(str)
+            let padLen := sub(length, strLen)
+
+            let srcPtr := add(str, 0x20)
+            let destPtr := add(destStr, 0x20)
+
+            // Copy full words plus 1 if there are remaining bytes
+            // Rest of the allocated range is considered zero-ed already
+            let srcEndPtr := add(srcPtr, mul(add(div(strLen, 0x20), gt(mod(strLen, 0x20), 0)), 0x20))
+            for {} lt(srcPtr, srcEndPtr) {
+                srcPtr := add(srcPtr, 0x20)
+                destPtr := add(destPtr, 0x20)
+            } { mstore(destPtr, mload(srcPtr)) }
+        }
+
+        return destStr;
+    }
 }
 
 /**
@@ -592,8 +630,7 @@ library ZkLoginProofParams {
             revert ZkLoginErrors.InvalidProofParamsAddressSeed(params.addressSeed);
         }
 
-        // issB64 must be MAX_ISSUER_B64_LENGTH bytes long, padding can be present
-        if (bytes(params.issB64).length != MAX_ISSUER_B64_LENGTH) {
+        if (bytes(params.issB64).length > MAX_ISSUER_B64_LENGTH) {
             revert ZkLoginErrors.InvalidProofParamsIssB64(params.issB64);
         }
 
@@ -601,8 +638,7 @@ library ZkLoginProofParams {
             revert ZkLoginErrors.InvalidProofParamsIssIndexInPayloadMod4(params.issIndexInPayloadMod4);
         }
 
-        // headerB64 must be MAX_HEADER_B64_LENGTH bytes long, padding can be present
-        if (bytes(params.headerB64).length != MAX_HEADER_B64_LENGTH) {
+        if (bytes(params.headerB64).length > MAX_HEADER_B64_LENGTH) {
             revert ZkLoginErrors.InvalidProofParamsHeaderB64(params.headerB64);
         }
 
@@ -726,6 +762,12 @@ library ZkLoginAccount {
         }
 
         address signer = ECDSA.tryRecover(messageHash, signature.ephemeralSignature);
+        if (signer == account.ephAddress) {
+            return;
+        }
+
+        bytes32 ethHash = ECDSA.toEthSignedMessageHash(messageHash);
+        signer = ECDSA.tryRecover(ethHash, signature.ephemeralSignature);
         if (signer == address(0)) {
             revert ZkLoginErrors.InvalidEphemeralSignature();
         }
@@ -811,8 +853,8 @@ library ZkLoginSecp256k1 {
         }
 
         ok = true;
-        // no need to mod data[1] because it's already less than 2^128
-        compressedPubkey = ((data[0] << 128) | data[1]);
+        // no need to mod lower because it's already less than 2^128
+        compressedPubkey = ((upper << 128) | lower);
     }
 
     /**
@@ -937,9 +979,7 @@ library ZkLoginSecp256k1 {
 
         /// @solidity memory-safe-assembly
         assembly {
-            mstore(0x00, pubkey)
-            mstore(0x20, add(pubkey, 0x20))
-            hash := keccak256(0x00, 0x40)
+            hash := keccak256(pubkey, 0x40)
         }
 
         return address(uint160(uint256(hash)));
