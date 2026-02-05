@@ -853,8 +853,8 @@ library ZkLoginSecp256k1 {
         }
 
         ok = true;
-        // no need to mod data[1] because it's already less than 2^128
-        compressedPubkey = ((data[0] << 128) | data[1]);
+        // no need to mod lower because it's already less than 2^128
+        compressedPubkey = ((upper << 128) | lower);
     }
 
     /**
