@@ -35,6 +35,8 @@ npm run dev
 3. ZK proof verifies JWT signature without exposing user identity
 4. Smart wallet executes transactions signed by ephemeral key
 
+For a example of account creation with zkLogin address setting, check out this [transaction on Sepolia](https://sepolia.etherscan.io/tx/0xf309029082dc0e1a356a08debc108986d272eeae6c91e5f4c9441c6d880383db).
+
 ## Tech Stack
 
 - **Contracts**: Solidity, Foundry, ZeroDev Kernel
