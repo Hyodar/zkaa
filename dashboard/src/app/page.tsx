@@ -8,29 +8,31 @@ import {
     type KernelAccountClient,
     type KernelValidator,
 } from "@zerodev/sdk";
-import { KERNEL_V3_1 } from "@zerodev/sdk/constants";
-import { createPublicClient, http, type Address, type Hex, parseEther, type Client, toHex, hexToBytes } from "viem";
+import { createPublicClient, http, type Address, type Hex, parseEther, type Client } from "viem";
 import { sepolia } from "viem/chains";
 
 import { signerToZkLoginValidator } from "@/lib/zkLoginValidator";
-import { chain, entryPoint, kernelVersion, projectId, zerodevRpc } from "@/lib/zerodev";
+import { chain, entryPoint, kernelVersion, zerodevRpc, bundlerRpc, paymasterRpc } from "@/lib/zerodev";
 import {
-    zkLoginRegistryAddress,
-    proverUrl,
-    wasmPath,
-    zkeyPath,
+    ZKLOGIN_CONFIGURATION,
     handleGetJwt,
 } from "@/lib/zklogin";
 import { config as wagmiConfig } from "@/lib/wagmi";
 import { Secp256k1Keypair } from "@mysten/sui/keypairs/secp256k1";
+import { useZkLoginSession, type ZkLoginSessionData } from "@/hooks";
 
-// Storage keys
-const SALT_STORAGE_KEY = "zklogin_user_salt";
-const SECRET_KEY_STORAGE_KEY = "zklogin_ephemeral_sk";
-const IDENTIFIER_STORAGE_KEY = "zklogin_account_identifier";
+// Debug mode - set to false in production
+const DEBUG_MODE = process.env.NODE_ENV === 'development';
+
+// Helper function for conditional logging
+const debugLog = (...args: any[]) => {
+    if (DEBUG_MODE) {
+        console.log(...args);
+    }
+};
 
 export default function Dashboard() {
-    console.log('Dashboard component initialized');
+    debugLog('Dashboard component initialized');
     
     const [loading, setLoading] = useState(false);
     const [loggedIn, setLoggedIn] = useState(false);
@@ -43,32 +45,33 @@ export default function Dashboard() {
     const [txHash, setTxHash] = useState<string | null>(null);
     const [txStatus, setTxStatus] = useState<"idle" | "pending" | "success" | "error">("idle");
 
+    // Use the custom zkLogin session hook
+    const {
+        hasValidSession,
+        saveSession,
+        loadSession,
+        clearSession,
+    } = useZkLoginSession();
+
     // Public client for viem / ZeroDev
     const publicClient = createPublicClient({ chain: sepolia, transport: http(zerodevRpc) });
-    console.log('Public client created with RPC:', zerodevRpc);
-
-    // Uncomment when needed
-    const bundlerRpc = `https://rpc.zerodev.app/api/v3/${projectId}/chain/${sepolia.id}`;
-    const paymasterRpc = `https://rpc.zerodev.app/api/v3/${projectId}/chain/${sepolia.id}`;
-    
-    console.log('Bundler RPC URL:', bundlerRpc);
-    console.log('Paymaster RPC URL:', paymasterRpc);
+    debugLog('Public client created with RPC:', zerodevRpc);
 
     // Utility to create Kernel account + client from a validator
     const createKernel = async (validator: KernelValidator) => {
-        console.log('Creating kernel account from validator...');
+        debugLog('Creating kernel account from validator...');
         setLoginStep("Creating smart contract account...");
         const kernelAccount = await createKernelAccount(publicClient, {
             plugins: { sudo: validator },
             entryPoint,
             kernelVersion,
         });
-        console.log('Kernel account created with address:', kernelAccount.address);
+        debugLog('Kernel account created with address:', kernelAccount.address);
 
         const paymasterClient = createZeroDevPaymasterClient({ chain, transport: http(paymasterRpc) });
 
         setLoginStep("Initializing account client...");
-        console.log('Initializing kernel client with bundler transport:', bundlerRpc);
+        debugLog('Initializing kernel client with bundler transport:', bundlerRpc);
         const kernelClient = createKernelAccountClient({
             account: kernelAccount,
             chain,
@@ -76,53 +79,42 @@ export default function Dashboard() {
             client: publicClient,
             paymaster: {
                 getPaymasterData: (uo) => {
-                    console.log('Getting paymaster data for user operation');
+                    debugLog('Getting paymaster data for user operation');
                     return paymasterClient.sponsorUserOperation({ userOperation: uo });
                 },
             },
         });
-        console.log('Kernel client initialized successfully');
+        debugLog('Kernel client initialized successfully');
 
         return { kernelClient, kernelAccount } as const;
     };
 
     // Attempt auto-restore on mount
     useEffect(() => {
-        console.log('Dashboard component mounted, attempting session restore');
+        debugLog('Dashboard component mounted, attempting session restore');
+        
+        if (!hasValidSession) {
+            debugLog('No valid session data found, skipping auto-restore');
+            return;
+        }
+
         (async () => {
             try {
-                const skHex = window.localStorage.getItem(SECRET_KEY_STORAGE_KEY);
-                const savedSaltStr = window.localStorage.getItem(SALT_STORAGE_KEY);
-                const savedIdentifier = window.localStorage.getItem(IDENTIFIER_STORAGE_KEY) as Hex | null;
-                
-                console.log('Session restore - Found stored data:', {
-                    hasSecretKey: !!skHex,
-                    hasSalt: !!savedSaltStr,
-                    hasIdentifier: !!savedIdentifier
-                });
-
                 setLoading(true);
                 setLoginStep("Restoring previous session...");
-                console.log('Attempting to restore session with saved credentials');
+                debugLog('Attempting to restore session with saved credentials');
 
-                const skBytes = hexToBytes(skHex as Hex);
-                console.log('Converted secret key from hex to bytes');
-                
-                // Mysten SDK provides static fromSecretKey to reconstruct
-                // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-                // @ts-ignore
-                const keypair = Secp256k1Keypair.fromSecretKey(skBytes);
-                console.log('Reconstructed keypair from secret key');
+                const storedSession = loadSession();
+                if (!storedSession) {
+                    debugLog('Failed to load session data');
+                    return;
+                }
 
                 await initializeSession({
-                    existingAccount: {
-                        ephemeralKeyPair: keypair,
-                        userSalt: BigInt(savedSaltStr),
-                        accountIdentifier: savedIdentifier,
-                    },
+                    existingAccount: storedSession || undefined,
                     jwt: "", // dummy; not used when proof not needed
                 });
-                console.log('Session restored successfully');
+                debugLog('Session restored successfully');
                 
                 setLoginStep("Session restored successfully!");
                 setTimeout(() => setLoginStep(null), 2000);
@@ -130,59 +122,62 @@ export default function Dashboard() {
                 console.error("Auto-restore failed", e);
                 setLoginStep(null);
                 setLoading(false);
+                // Clear invalid session data
+                handleLogout();
             }
         })();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    }, [hasValidSession, loadSession]);
 
     interface InitParams {
-        existingAccount?: {
-            ephemeralKeyPair: Secp256k1Keypair;
-            userSalt: bigint;
-            accountIdentifier: Hex;
-        };
+        existingAccount?: ZkLoginSessionData;
         jwt: string;
     }
 
     const initializeSession = async ({ existingAccount, jwt }: InitParams) => {
-        console.log('Initializing session with params:', {
+        debugLog('Initializing session with params:', {
             hasExistingAccount: !!existingAccount,
             hasJwt: !!jwt
         });
         
         // Create validator (with or without existing account)
         setLoginStep("Creating validator...");
-        console.log('Creating ECDSA validator with existing account:', !!existingAccount);
+        debugLog('Creating ECDSA validator with existing account:', !!existingAccount);
         const validator = await signerToZkLoginValidator(publicClient as unknown as Client, {
             entryPoint,
             kernelVersion,
             setup: {
                 rpcConfig: wagmiConfig,
-                proverUrl,
-                registryAddress: zkLoginRegistryAddress,
-                zkLoginCompatibilityCircuitWasmPath: wasmPath,
-                zkLoginCompatibilityCircuitZkeyPath: zkeyPath,
+                proverUrl: ZKLOGIN_CONFIGURATION.PROVER_URL,
+                registryAddress: ZKLOGIN_CONFIGURATION.REGISTRY_ADDRESS,
+                zkLoginCompatibilityCircuitWasmPath: ZKLOGIN_CONFIGURATION.WASM_PATH,
+                zkLoginCompatibilityCircuitZkeyPath: ZKLOGIN_CONFIGURATION.ZKEY_PATH,
                 handleGetJwt: async () => {
-                    console.log('JWT requested for validator');
+                    debugLog('JWT requested for validator');
                     return jwt;
                 },
                 existingAccount,
                 notifyNewAccount: async (acc: { userSalt: bigint; accountIdentifier: Hex; ephemeralKeyPair: Secp256k1Keypair }) => {
-                    console.log('New account created, storing credentials', {
+                    debugLog('New account created, storing credentials', {
                         userSalt: acc.userSalt.toString(),
                         accountIdentifier: acc.accountIdentifier
                     });
-                    window.localStorage.setItem(SALT_STORAGE_KEY, acc.userSalt.toString());
-                    window.localStorage.setItem(SECRET_KEY_STORAGE_KEY, toHex(acc.ephemeralKeyPair.getSecretKey()));
-                    window.localStorage.setItem(IDENTIFIER_STORAGE_KEY, acc.accountIdentifier);
+                    
+                    // Use the hook to save session data
+                    const sessionData: ZkLoginSessionData = {
+                        ephemeralKeyPair: acc.ephemeralKeyPair,
+                        userSalt: acc.userSalt,
+                        accountIdentifier: acc.accountIdentifier,
+                    };
+                    saveSession(sessionData);
                 },
             },
         });
-        console.log('Validator created with identifier:', validator.getIdentifier());
+        debugLog('Validator created with identifier:', validator.getIdentifier());
 
         setLoginStep("Initializing smart account...");
         const { kernelClient, kernelAccount } = await createKernel(validator as unknown as KernelValidator);
-        console.log('Kernel account initialized with address:', kernelAccount.address);
+        debugLog('Kernel account initialized with address:', kernelAccount.address);
 
         setClient(kernelClient);
         setAccountAddress(kernelAccount.address);
@@ -190,71 +185,74 @@ export default function Dashboard() {
         setLoggedIn(true);
         setLoading(false);
         setLoginStep("Login successful!");
-        console.log('Session initialization complete, user logged in');
+        debugLog('Session initialization complete, user logged in');
         setTimeout(() => setLoginStep(null), 2000);
     };
 
     const handleStart = async () => {
-        console.log('Starting authentication flow');
+        debugLog('Starting authentication flow');
         setLoading(true);
         setError(null);
         setLoginStep("Starting Google authentication...");
+        
         try {
-            // Retrieve stored salt if present
-            const savedSaltStr = window.localStorage.getItem(SALT_STORAGE_KEY);
-            const savedSalt = savedSaltStr ? BigInt(savedSaltStr) : undefined;
-            const savedIdentifier = window.localStorage.getItem(IDENTIFIER_STORAGE_KEY) as Hex | null;
-            const savedSecretKey = window.localStorage.getItem(SECRET_KEY_STORAGE_KEY) as Hex | null;
-            console.log('Found saved salt:', !!savedSalt);
+            // Try to load existing session data
+            const storedSession = loadSession();
+            debugLog('Found stored session:', !!storedSession);
 
             setLoginStep("Generating zero-knowledge proof...");
-            console.log('Creating validator for new authentication');
+            debugLog('Creating validator for new authentication');
+
             const validator = await signerToZkLoginValidator(publicClient as unknown as Client, {
                 entryPoint,
                 kernelVersion,
                 setup: {
                     rpcConfig: wagmiConfig,
-                    proverUrl,
-                    registryAddress: zkLoginRegistryAddress,
-                    zkLoginCompatibilityCircuitWasmPath: wasmPath,
-                    zkLoginCompatibilityCircuitZkeyPath: zkeyPath,
+                    proverUrl: ZKLOGIN_CONFIGURATION.PROVER_URL,
+                    registryAddress: ZKLOGIN_CONFIGURATION.REGISTRY_ADDRESS,
+                    zkLoginCompatibilityCircuitWasmPath: ZKLOGIN_CONFIGURATION.WASM_PATH,
+                    zkLoginCompatibilityCircuitZkeyPath: ZKLOGIN_CONFIGURATION.ZKEY_PATH,
                     handleGetJwt: async (nonce: string) => {
                         setLoginStep("Requesting Google authorization...");
-                        console.log('Requesting JWT with nonce:', nonce);
+                        debugLog('Requesting JWT with nonce:', nonce);
                         const jwt = await handleGetJwt(nonce);
-                        console.log('JWT received successfully, length:', jwt.length);
+                        debugLog('JWT received successfully, length:', jwt.length);
                         return jwt;
                     },
-                    existingAccount: (savedSalt ? {
-                        userSalt: savedSalt,
-                        accountIdentifier: savedIdentifier!,
-                        ephemeralKeyPair: Secp256k1Keypair.fromSecretKey(hexToBytes(savedSecretKey!)),
-                    } : undefined),
+                    existingAccount: storedSession ? {
+                        ephemeralKeyPair: storedSession.ephemeralKeyPair,
+                        userSalt: storedSession.userSalt,
+                        accountIdentifier: storedSession.accountIdentifier,
+                    } : undefined,
                     notifyNewAccount: async (acc) => {
-                        console.log('New account created, saving salt:', acc.userSalt.toString());
-                        window.localStorage.setItem(SALT_STORAGE_KEY, acc.userSalt.toString());
-                        window.localStorage.setItem(SECRET_KEY_STORAGE_KEY, toHex(acc.ephemeralKeyPair.getSecretKey()));
-                        window.localStorage.setItem(IDENTIFIER_STORAGE_KEY, acc.accountIdentifier);
+                        debugLog('New account created, saving session data');
+                        const sessionData: ZkLoginSessionData = {
+                            ephemeralKeyPair: acc.ephemeralKeyPair,
+                            userSalt: acc.userSalt,
+                            accountIdentifier: acc.accountIdentifier,
+                        };
+                        saveSession(sessionData);
                     },
                 },
             });
-            console.log('Validator created successfully with identifier:', validator.getIdentifier());
+            debugLog('Validator created successfully with identifier:', validator.getIdentifier());
 
             setLoginStep("Creating smart account...");
-            console.log('Creating kernel account and client');
+            debugLog('Creating kernel account and client');
             const { kernelClient, kernelAccount } = await createKernel(validator);
-            console.log('Kernel account created with address:', kernelAccount.address);
+            debugLog('Kernel account created with address:', kernelAccount.address);
 
             setClient(kernelClient);
             setAccountAddress(kernelAccount.address);
             setIdentifier(validator.getIdentifier());
             setLoggedIn(true);
             setLoginStep("Login successful!");
-            console.log('Authentication completed successfully');
+            debugLog('Authentication completed successfully');
             setTimeout(() => setLoginStep(null), 2000);
-        } catch (e: any) {
+        } catch (e: unknown) {
+            const errorMessage = e instanceof Error ? e.message : "Login failed";
             console.error("Authentication failed:", e);
-            setError(e.message || "Login failed");
+            setError(errorMessage);
             setLoginStep(null);
         } finally {
             setLoading(false);
@@ -264,10 +262,11 @@ export default function Dashboard() {
     const handleSendEth = async (to: Address, amountEth: string) => {
         if (!client) {
             console.error('Cannot send ETH: client is not initialized');
+            setError('Wallet not connected');
             return;
         }
         
-        console.log('Sending ETH transaction:', {
+        debugLog('Sending ETH transaction:', {
             to,
             amount: amountEth,
             client: !!client
@@ -276,14 +275,15 @@ export default function Dashboard() {
         setLoading(true);
         setError(null);
         setTxStatus("pending");
+        
         try {
             const amount = parseEther(amountEth);
-            console.log('Parsed amount in wei:', amount.toString());
+            debugLog('Parsed amount in wei:', amount.toString());
             
-            console.log('Encoding call data', client, client.account);
-            const op = await client!.signUserOperation({
-                account: client!.account!,
-                callData: await client!.account!.encodeCalls([
+            debugLog('Encoding call data');
+            const op = await client.signUserOperation({
+                account: client.account!,
+                callData: await client.account!.encodeCalls([
                     {
                         to,
                         value: amount,
@@ -293,22 +293,23 @@ export default function Dashboard() {
                 preVerificationGas: BigInt(200000),
                 verificationGasLimit: BigInt(3000000),
             });
-            console.log('Call data encoded:', op);
+            debugLog('Call data encoded:', op);
             
-            console.log('Sending user operation');
-            const userOpHash = await client!.sendUserOperation(op);
-            console.log('User operation sent with hash:', userOpHash);
+            debugLog('Sending user operation');
+            const userOpHash = await client.sendUserOperation(op);
+            debugLog('User operation sent with hash:', userOpHash);
             
             setTxHash(userOpHash);
-            console.log('Waiting for user operation receipt');
-            const receipt = await client!.waitForUserOperationReceipt({ hash: userOpHash });
-            console.log('User operation receipt received:', receipt);
+            debugLog('Waiting for user operation receipt');
+            const receipt = await client.waitForUserOperationReceipt({ hash: userOpHash });
+            debugLog('User operation receipt received:', receipt);
             
             setTxStatus("success");
-            console.log('Transaction completed successfully');
-        } catch (e: any) {
+            debugLog('Transaction completed successfully');
+        } catch (e: unknown) {
+            const errorMessage = e instanceof Error ? e.message : "Transaction failed";
             console.error('Transaction failed:', e);
-            setError(e.message || "Transaction failed");
+            setError(errorMessage);
             setTxStatus("error");
         } finally {
             setLoading(false);
@@ -316,11 +317,10 @@ export default function Dashboard() {
     };
 
     const handleLogout = () => {
-        console.log('Logging out user');
-        window.localStorage.removeItem(SALT_STORAGE_KEY);
-        window.localStorage.removeItem(SECRET_KEY_STORAGE_KEY);
-        window.localStorage.removeItem(IDENTIFIER_STORAGE_KEY);
-        console.log('Cleared local storage credentials');
+        debugLog('Logging out user');
+        
+        // Use the hook to clear session data
+        clearSession();
         
         setLoggedIn(false);
         setClient(null);
@@ -328,7 +328,8 @@ export default function Dashboard() {
         setIdentifier(null);
         setTxHash(null);
         setTxStatus("idle");
-        console.log('Reset all application state');
+        setError(null);
+        debugLog('Reset all application state');
     };
 
     // Helper function to truncate address for display
@@ -336,23 +337,33 @@ export default function Dashboard() {
         return `${address.substring(0, 6)}...${address.substring(address.length - 4)}`;
     };
 
-    console.log('Rendering dashboard component, logged in:', loggedIn);
+    // Helper to copy text to clipboard
+    const copyToClipboard = async (text: string) => {
+        try {
+            await navigator.clipboard.writeText(text);
+            debugLog('Copied to clipboard:', text);
+        } catch (err) {
+            console.error('Failed to copy to clipboard:', err);
+        }
+    };
+
+    debugLog('Rendering dashboard component, logged in:', loggedIn);
     return (
         <main className="min-h-screen bg-gradient-to-br from-gray-900 to-black text-white">
             <div className="max-w-4xl mx-auto p-6">
                 <header className="py-6">
                     <h1 className="text-4xl font-bold mb-2 bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-purple-600">
-                        zkLogin Smart Wallet
+                        zkAA Smart Wallet
                     </h1>
                     <p className="text-gray-400">
-                        Secure account abstraction powered by zero-knowledge proofs on Sepolia
+                        Secure OAuth-based account abstraction powered by zero-knowledge proofs on Sepolia
                     </p>
                 </header>
 
                 <div className="mt-8">
                     {!loggedIn ? (
                         <div className="bg-gray-800 rounded-xl p-8 shadow-lg border border-gray-700">
-                            <h2 className="text-2xl font-semibold mb-6">Welcome to ZK Account Abstraction</h2>
+                            <h2 className="text-2xl font-semibold mb-6">Welcome to zkAA Smart Wallet</h2>
                             <p className="text-gray-400 mb-8">
                                 Sign in with your Google account to access your secure smart contract wallet.
                                 No seed phrases, no passwords - just simple and secure authentication.
@@ -417,8 +428,7 @@ export default function Dashboard() {
                                                 </code>
                                                 <button 
                                                     onClick={() => {
-                                                        navigator.clipboard.writeText(accountAddress || "");
-                                                        console.log('Copied address to clipboard:', accountAddress);
+                                                        copyToClipboard(accountAddress || "");
                                                     }}
                                                     className="text-gray-400 hover:text-white p-1"
                                                 >
@@ -475,9 +485,9 @@ export default function Dashboard() {
                                 </div>
                                 
                                 <div className="bg-gray-800/50 rounded-xl p-6 border border-gray-700/50">
-                                    <h3 className="text-lg font-medium text-gray-300 mb-2">About zkLogin</h3>
+                                    <h3 className="text-lg font-medium text-gray-300 mb-2">About zkAA</h3>
                                     <p className="text-sm text-gray-400">
-                                        zkLogin uses zero-knowledge proofs to create a secure smart account from your Google identity,
+                                        zkAA uses zero-knowledge proofs to create a secure smart account from your Google identity,
                                         without revealing your personal information on-chain.
                                     </p>
                                     <div className="mt-3 flex gap-2">
