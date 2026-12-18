@@ -3,6 +3,7 @@ pragma solidity ^0.8.0;
 
 import {
     ZkLogin,
+    ZkLoginErrors,
     IZkLoginRegistry,
     IZkLoginJwkOracle,
     IZkLoginJwtProofVerifier,
@@ -17,8 +18,16 @@ import {
 contract ZkLoginRegistry is IZkLoginRegistry {
     using ZkLogin for ZkLogin.State;
 
+    /// @notice Owner allowed to manage the ERC-4337 stake.
+    address public owner;
+
     /// @notice Internal ZkLogin state
     ZkLogin.State internal _zkLogin;
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "ZkLoginRegistry: not owner");
+        _;
+    }
 
     /**
      * @notice Initializes the ZkLoginRegistry with required verifiers and oracle
@@ -31,7 +40,34 @@ contract ZkLoginRegistry is IZkLoginRegistry {
         IZkLoginJwtProofVerifier jwtVerifier,
         IZkLoginPoseidonProofVerifier poseidonVerifier
     ) {
+        owner = msg.sender;
         _zkLogin.initialize(jwtVerifier, poseidonVerifier, jwkOracle);
+    }
+
+    /**
+     * @notice Stakes the registry with an ERC-4337 EntryPoint.
+     * @param entryPoint The EntryPoint address.
+     * @param unstakeDelaySec The unstake delay in seconds.
+     */
+    function addStake(address entryPoint, uint32 unstakeDelaySec) external payable onlyOwner {
+        IEntryPointStake(entryPoint).addStake{value: msg.value}(unstakeDelaySec);
+    }
+
+    /**
+     * @notice Starts the unstake delay for the registry.
+     * @param entryPoint The EntryPoint address.
+     */
+    function unlockStake(address entryPoint) external onlyOwner {
+        IEntryPointStake(entryPoint).unlockStake();
+    }
+
+    /**
+     * @notice Withdraws the registry stake after the delay.
+     * @param entryPoint The EntryPoint address.
+     * @param withdrawAddress The address that receives the stake.
+     */
+    function withdrawStake(address entryPoint, address payable withdrawAddress) external onlyOwner {
+        IEntryPointStake(entryPoint).withdrawStake(withdrawAddress);
     }
 
     /**
@@ -41,6 +77,9 @@ contract ZkLoginRegistry is IZkLoginRegistry {
      */
     function updateAccount(ZkLogin.Proof calldata proof) external returns (ZkLogin.Account memory account) {
         account = _zkLogin.updateAccount(proof);
+        if (account.expTimestamp < block.timestamp) {
+            revert ZkLoginErrors.ExpiredEphAddress(account.expTimestamp, uint64(block.timestamp));
+        }
     }
 
     /**
@@ -115,4 +154,14 @@ contract ZkLoginRegistry is IZkLoginRegistry {
     function getJwkOracle() external view returns (IZkLoginJwkOracle) {
         return _zkLogin.getJwkOracle();
     }
+}
+
+/**
+ * @title IEntryPointStake
+ * @notice Minimal ERC-4337 staking interface used by the registry.
+ */
+interface IEntryPointStake {
+    function addStake(uint32 unstakeDelaySec) external payable;
+    function unlockStake() external;
+    function withdrawStake(address payable withdrawAddress) external;
 }

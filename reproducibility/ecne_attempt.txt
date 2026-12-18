@@ -1,0 +1,4 @@
+Reading Constraints  63%|████████████████████▎           |  ETA: 0:00:01[KReading Constraints 100%|████████████████████████████████| Time: 0:00:01[K
+time to prep inputs 1812 milliseconds
+Error while running solveWithTrustedFunctions
+MethodError(push!, (DataStructures.Queue{Int64}(Deque [Int64[]]), 1), 0x0000000000007f08)

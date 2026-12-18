@@ -56,13 +56,31 @@ contract KernelZkLoginSigner is IValidator, IHook {
         override
         returns (uint256)
     {
+        // ERC-7562 rule OP-011: the signature must be a multiple of 32 bytes
+        // and the trailing 6 bytes of the final word must be zero, to prevent
+        // malleable padding from being carried into the mempool.
+        bytes calldata sig = userOp.signature;
+        require(sig.length % 32 == 0, "KernelZkLoginSigner: signature not word-aligned");
+        if (sig.length > 0) {
+            bytes32 lastWord;
+            assembly {
+                lastWord := calldataload(add(sig.offset, sub(sig.length, 32)))
+            }
+            require(uint256(lastWord) >> 248 == 0, "KernelZkLoginSigner: invalid signature padding");
+        }
+
         ZkLogin.AccountIdentifier accountIdentifier = accountIdentifiers[msg.sender];
         if (accountIdentifier.isZero()) {
             return SIG_VALIDATION_FAILED_UINT;
         }
 
         try zkLogin.processSignatureCalldataBytes(accountIdentifier, userOp.signature, userOpHash) returns (bool) {
-            return SIG_VALIDATION_SUCCESS_UINT;
+            ZkLogin.Account memory account = zkLogin.getAccount(accountIdentifier);
+            // ERC-4337 validationData layout:
+            // aggregator (160 bits) | validUntil (48 bits) | validAfter (48 bits).
+            // The expiry is a Unix timestamp, so validation does not read
+            // block.number or block.timestamp.
+            return uint256(account.expTimestamp) << 160;
         } catch {
             return SIG_VALIDATION_FAILED_UINT;
         }

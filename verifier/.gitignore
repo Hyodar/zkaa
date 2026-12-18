@@ -1,6 +1,10 @@
 # Compiler files
 cache/
 out/
+out-baseline/
+
+# Large proving key (588 MB) downloaded for prover experiments — not versioned
+zkprover/
 
 # Ignores development broadcast logs
 !/broadcast

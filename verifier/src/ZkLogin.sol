@@ -11,7 +11,7 @@ import {PoseidonT3} from "./external/PoseidonT3.sol";
  */
 library ZkLoginErrors {
     /// @notice Thrown when an ephemeral address has expired
-    error ExpiredEphAddress(uint64 expBlock, uint64 currentBlock); // 0x441aaff8
+    error ExpiredEphAddress(uint64 expTimestamp, uint64 currentTimestamp); // 0x441aaff8
     /// @notice Thrown when a JWT proof verification fails
     error InvalidJwtProof(); // 0x8bfc4419
     /// @notice Thrown when a Poseidon proof verification fails
@@ -38,8 +38,8 @@ library ZkLoginErrors {
     error InvalidProofParamsIssIndexInPayloadMod4(uint8 issIndexInPayloadMod4); // 0x56eee244
     /// @notice Thrown when the header base64 string in proof params is invalid
     error InvalidProofParamsHeaderB64(string headerB64); // 0xf5247fc5
-    /// @notice Thrown when the expiration block in proof params is invalid
-    error InvalidProofParamsExpBlock(uint64 expBlock); // 0x33f2a683
+    /// @notice Thrown when the expiration timestamp in proof params is invalid
+    error InvalidProofParamsExpTimestamp(uint64 expTimestamp); // 0x33f2a683
     /// @notice Thrown when the modulus value in proof params is invalid
     error InvalidProofParamsModulusValue(uint256 index, uint256 value); // 0x68158464
     /// @notice Thrown when the modulus length in proof params is invalid
@@ -70,9 +70,9 @@ library ZkLoginEvents {
     /// @notice Emitted when an account is updated
     /// @param accountIdentifier The identifier of the updated account
     /// @param ephAddress The ephemeral address associated with the account
-    /// @param expBlock The block number when the ephemeral address expires
+    /// @param expTimestamp The Unix timestamp when the ephemeral address expires
     event AccountUpdated(
-        ZkLogin.AccountIdentifier indexed accountIdentifier, address indexed ephAddress, uint64 expBlock
+        ZkLogin.AccountIdentifier indexed accountIdentifier, address indexed ephAddress, uint64 expTimestamp
     );
 }
 
@@ -89,7 +89,7 @@ library ZkLogin {
     struct Account {
         AccountIdentifier accountIdentifier;
         address ephAddress;
-        uint64 expBlock;
+        uint64 expTimestamp;
     }
 
     /// @notice Global state for ZkLogin system
@@ -136,7 +136,7 @@ library ZkLogin {
         string issB64;
         uint8 issIndexInPayloadMod4;
         string headerB64;
-        uint64 expBlock;
+        uint64 expTimestamp;
         uint256[] modulus;
         JwtHeaderKidHint headerKidHint;
     }
@@ -248,7 +248,7 @@ library ZkLogin {
         returns (address addr, bool ok)
     {
         Account memory account = self.accounts[accountIdentifier];
-        return (account.ephAddress, account.ephAddress != address(0) && account.expBlock >= block.number);
+        return (account.ephAddress, account.ephAddress != address(0) && account.expTimestamp >= block.timestamp);
     }
 
     /**
@@ -396,7 +396,7 @@ library ZkLoginState {
 
         self.accounts[account.accountIdentifier] = account;
 
-        emit ZkLoginEvents.AccountUpdated(account.accountIdentifier, account.ephAddress, account.expBlock);
+        emit ZkLoginEvents.AccountUpdated(account.accountIdentifier, account.ephAddress, account.expTimestamp);
     }
 
     /**
@@ -525,7 +525,7 @@ library ZkLoginProof {
         hasher.update(proof.params.ephemeralPubkey[0]);
         hasher.update(proof.params.ephemeralPubkey[1]);
         hasher.update(proof.params.addressSeed);
-        hasher.update(proof.params.expBlock);
+        hasher.update(proof.params.expTimestamp);
         hasher.update(
             ZkLoginPacking.packBytes(bytes(_padString(proof.params.issB64, ZkLoginProofParams.MAX_ISSUER_B64_LENGTH)))
         );
@@ -642,10 +642,6 @@ library ZkLoginProofParams {
             revert ZkLoginErrors.InvalidProofParamsHeaderB64(params.headerB64);
         }
 
-        if (params.expBlock < uint64(block.number)) {
-            revert ZkLoginErrors.InvalidProofParamsExpBlock(params.expBlock);
-        }
-
         // TODO: Check if maybe we can do a larger pack here. For now keeping it at 128 bit chunks
         if (params.modulus.length != 16) {
             revert ZkLoginErrors.InvalidProofParamsModulusLength(params.modulus.length);
@@ -713,7 +709,7 @@ library ZkLoginAccount {
      */
     function fromProofCalldata(ZkLogin.Proof calldata proof) internal pure returns (ZkLogin.Account memory account) {
         account.ephAddress = _addressFromProofParams(proof.params);
-        account.expBlock = proof.params.expBlock;
+        account.expTimestamp = proof.params.expTimestamp;
         account.accountIdentifier = _accountIdentifierFromProofParams(proof.params);
     }
 
@@ -750,17 +746,14 @@ library ZkLoginAccount {
      * @param account The account to verify against
      * @param signature The signature to verify
      * @param messageHash The hash of the message that was signed
-     * @dev Checks that the account is not expired and that the signature is valid
+     * @dev Checks the ephemeral signature. Expiry is enforced by the EntryPoint
+     *      through the validUntil value returned by validateUserOp.
      */
     function verifySignatureCalldata(
         ZkLogin.Account memory account,
         ZkLogin.Signature calldata signature,
         bytes32 messageHash
     ) internal view {
-        if (account.expBlock < block.number) {
-            revert ZkLoginErrors.ExpiredEphAddress(account.expBlock, uint64(block.number));
-        }
-
         address signer = ECDSA.tryRecover(messageHash, signature.ephemeralSignature);
         if (signer == account.ephAddress) {
             return;

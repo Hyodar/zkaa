@@ -1,10 +1,10 @@
 import * as snarkjs from "snarkjs";
 
-import { getBlockNumber, readContract, Config as WagmiConfig } from "@wagmi/core";
+import { readContract, Config as WagmiConfig } from "@wagmi/core";
 import { genAddressSeed, generateNonce, generateRandomness, poseidonHash } from "@mysten/sui/zklogin";
 import { Secp256k1Keypair } from "@mysten/sui/keypairs/secp256k1";
 
-import { BN254_MODULUS, DEFAULT_EXP_BLOCK_STEP, DEV_PROVER_URL, MAX_HEADER_LEN, MAX_ISS_LEN_B64, PACK_WIDTH, RSA_MODULUS_BIT_LEN, ZK_LOGIN_REGISTRY_ABI, GOOGLE_OAUTH_CERTS } from "./utils/constants";
+import { BN254_MODULUS, DEFAULT_EXP_TIMESTAMP_STEP, DEV_PROVER_URL, MAX_HEADER_LEN, MAX_ISS_LEN_B64, PACK_WIDTH, RSA_MODULUS_BIT_LEN, ZK_LOGIN_REGISTRY_ABI, GOOGLE_OAUTH_CERTS } from "./utils/constants";
 import { Address, bytesToHex, encodeAbiParameters, Hex, hexToBytes, keccak256, pad, sliceHex, stringToBytes, toBytes, toHex, zeroAddress } from "viem";
 import { publicKeyToAddress } from "viem/utils";
 import { jwtDecode } from "jwt-decode";
@@ -23,8 +23,8 @@ interface GenerateSignatureParams {
     payload: Hex;
     /** The unique identifier for the ZKLogin account. */
     accountIdentifier: Hex | undefined;
-    /** Number of blocks for which the ephemeral key should be valid. Defaults to 100. */
-    expBlockStep?: number;
+    /** Number of seconds for which the ephemeral key should be valid. Defaults to 3600. */
+    expTimestampStep?: number;
     /** Optional pre-generated ephemeral keypair. If not provided, a new one will be generated. */
     keyPair?: Secp256k1Keypair;
     /** Optional user-provided salt. If not provided, handleGenerateUserSalt will be called. */
@@ -38,7 +38,7 @@ interface GenerateSignatureParams {
     /** Async function to generate the user salt if not provided. */
     handleGenerateUserSalt: () => Promise<bigint>;
     /** Async function to handle signing a message. If not provided, the usual keyPair.sign method will be used. */
-    handleSignMessage?: (keyPair: Secp256k1Keypair, message: Uint8Array<ArrayBufferLike>) => Promise<Uint8Array<ArrayBufferLike>>;
+    handleSignMessage?: (keyPair: Secp256k1Keypair, message: Uint8Array) => Promise<Uint8Array>;
     /** Async function to generate the 16-bytes randomness. If not provided, a default implementation will be used. */
     handleGenerateRandomnessB64?: () => Promise<string>;
 }
@@ -52,10 +52,10 @@ async function parseGenerateSignatureParams(params: GenerateSignatureParams): Pr
     return {
         ...params,
         proverUrl: params.proverUrl ?? DEV_PROVER_URL,
-        expBlockStep: params.expBlockStep ?? DEFAULT_EXP_BLOCK_STEP,
+        expTimestampStep: params.expTimestampStep ?? DEFAULT_EXP_TIMESTAMP_STEP,
         keyPair: params.keyPair ?? generateRandomKeyPair(),
         userSalt: params.userSalt ?? await params.handleGenerateUserSalt(),
-        handleSignMessage: params.handleSignMessage ?? (async (keyPair: Secp256k1Keypair, message: Uint8Array<ArrayBufferLike>) => {
+        handleSignMessage: params.handleSignMessage ?? (async (keyPair: Secp256k1Keypair, message: Uint8Array) => {
             return await keyPair.sign(message);
         }),
         handleGenerateRandomnessB64: params.handleGenerateRandomnessB64 ?? (async () => {
@@ -92,8 +92,8 @@ interface GenerateZkLoginProofParams {
     registryAddress: Hex; // Needed to check current account state potentially? Or maybe not needed if we always generate? Let's keep for now.
     /** The unique identifier for the ZKLogin account. */
     accountIdentifier: Hex | undefined;
-    /** Number of blocks for which the ephemeral key should be valid. Defaults to 100. */
-    expBlockStep?: number;
+    /** Number of seconds for which the ephemeral key should be valid. Defaults to 3600. */
+    expTimestampStep?: number;
     /** The ephemeral keypair to generate the proof for. */
     keyPair: Secp256k1Keypair;
     /** The user salt associated with the account identifier. */
@@ -117,7 +117,7 @@ async function parseGenerateZkLoginProofParams(params: GenerateZkLoginProofParam
     return {
         ...params,
         proverUrl: params.proverUrl ?? DEV_PROVER_URL,
-        expBlockStep: params.expBlockStep ?? DEFAULT_EXP_BLOCK_STEP,
+        expTimestampStep: params.expTimestampStep ?? DEFAULT_EXP_TIMESTAMP_STEP,
         keyPair: params.keyPair ?? generateRandomKeyPair(),
         handleGenerateRandomnessB64: params.handleGenerateRandomnessB64 ?? (async () => {
             return generateRandomness();
@@ -210,8 +210,8 @@ interface ProofParams {
     issIndexInPayloadMod4: number;
     /** Base64 encoded JWT header. */
     headerB64: string;
-    /** Block number when the ephemeral key expires. */
-    expBlock: bigint;
+    /** Unix timestamp when the ephemeral key expires. */
+    expTimestamp: bigint;
     /** RSA modulus (n) split into 128-bit chunks. */
     modulus: bigint[];
     /** Hint for locating the 'kid' field within the JWT header. */
@@ -253,7 +253,7 @@ export function encodeProof(proof: Proof, slice: boolean = true): Hex {
                 { name: "issB64", type: "string" },
                 { name: "issIndexInPayloadMod4", type: "uint8" },
                 { name: "headerB64", type: "string" },
-                { name: "expBlock", type: "uint64" },
+                { name: "expTimestamp", type: "uint64" },
                 { name: "modulus", type: "uint256[]" },
                 { name: "headerKidHint", type: "tuple", components: [
                     { name: "beforeKid", type: "string" },
@@ -284,7 +284,7 @@ export function encodeProof(proof: Proof, slice: boolean = true): Hex {
                 { name: "issB64", type: "string" },
                 { name: "issIndexInPayloadMod4", type: "uint8" },
                 { name: "headerB64", type: "string" },
-                { name: "expBlock", type: "uint64" },
+                { name: "expTimestamp", type: "uint64" },
                 { name: "modulus", type: "uint256[]" },
                 { name: "headerKidHint", type: "tuple", components: [
                     { name: "beforeKid", type: "string" },
@@ -338,7 +338,7 @@ export function encodeSignature(signature: Signature): Hex {
 interface CallSuiProverParams {
     jwt: string;
     extendedEphemeralPublicKey: bigint;
-    expBlock: number;
+    expTimestamp: number;
     jwtRandomness: bigint;
     salt: bigint;
     keyClaimName: string; // e.g., "sub"
@@ -371,7 +371,7 @@ async function callSuiProver(proverUrl: string, params: CallSuiProverParams): Pr
     const payload = {
         jwt: params.jwt,
         extendedEphemeralPublicKey: params.extendedEphemeralPublicKey.toString(),
-        maxEpoch: params.expBlock,
+        maxEpoch: params.expTimestamp,
         jwtRandomness: params.jwtRandomness.toString(),
         salt: params.salt.toString(),
         keyClaimName: params.keyClaimName,
@@ -430,7 +430,7 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
         proverUrl,
         keyPair,
         userSalt,
-        expBlockStep,
+        expTimestampStep,
         handleGetJwt,
         handleGenerateRandomnessB64,
         zkLoginCompatibilityCircuitWasmPath,
@@ -442,11 +442,11 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
         throw new Error("Invalid user salt provided for proof generation.");
     }
 
-    const currentBlock = await getBlockNumber(rpcConfig);
-    const expBlock = Number(currentBlock + BigInt(expBlockStep));
+    const currentTimestamp = Math.floor(Date.now() / 1000);
+    const expTimestamp = currentTimestamp + expTimestampStep;
     const randomness = await handleGenerateRandomnessB64();
-    console.log("nonce", keyPair.getPublicKey().toBase64(), expBlock, randomness);
-    const nonce = generateNonce(keyPair.getPublicKey(), expBlock, randomness);
+    console.log("nonce", keyPair.getPublicKey().toBase64(), expTimestamp, randomness);
+    const nonce = generateNonce(keyPair.getPublicKey(), expTimestamp, randomness);
 
     const jwt = await handleGetJwt(nonce);
 
@@ -461,7 +461,7 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
     const proverResponse = await callSuiProver(proverUrl, {
         jwt,
         extendedEphemeralPublicKey: BigInt(toHex(keyPair.getPublicKey().toSuiBytes())),
-        expBlock,
+        expTimestamp,
         jwtRandomness: BigInt(randomness),
         salt: userSalt,
         keyClaimName: "sub", // Assuming 'sub' is the standard claim name
@@ -512,7 +512,7 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
         pubkeyBeUpper,
         pubkeyBeLower,
         BigInt(addressSeed),
-        BigInt(expBlock),
+        BigInt(expTimestamp),
         hashAsciiStringToField(proverResponse.issBase64Details.value, MAX_ISS_LEN_B64*8, PACK_WIDTH),
         BigInt(proverResponse.issBase64Details.indexMod4),
         hashAsciiStringToField(proverResponse.headerBase64, MAX_HEADER_LEN*8, PACK_WIDTH),
@@ -524,7 +524,7 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
         pubkeyBeUpper,
         pubkeyBeLower,
         BigInt(addressSeed),
-        BigInt(expBlock),
+        BigInt(expTimestamp),
         ...convertBase(asciiToBigIntArray(proverResponse.issBase64Details.value), 8, MAX_ISS_LEN_B64*8, PACK_WIDTH),
         BigInt(proverResponse.issBase64Details.indexMod4),
         ...convertBase(asciiToBigIntArray(proverResponse.headerBase64), 8, MAX_HEADER_LEN*8, PACK_WIDTH),
@@ -541,7 +541,7 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
             ephemeralPublicKey1: pubkeyBeUpper,
             ephemeralPublicKey2: pubkeyBeLower,
             addressSeed: BigInt(addressSeed),
-            maxEpoch: expBlock, // Corresponds to expBlock
+            maxEpoch: expTimestamp, // Corresponds to expTimestamp
             issuerBase64: proverResponse.issBase64Details.value,
             indexMod4: proverResponse.issBase64Details.indexMod4,
             headerBase64: proverResponse.headerBase64,
@@ -564,7 +564,7 @@ export async function generateZkLoginProofParams(params: GenerateZkLoginProofPar
             issB64: proverResponse.issBase64Details.value,
             issIndexInPayloadMod4: proverResponse.issBase64Details.indexMod4,
             headerB64: proverResponse.headerBase64,
-            expBlock: BigInt(expBlock),
+            expTimestamp: BigInt(expTimestamp),
             modulus: packedModulus, // Use packed modulus in the final proof params
             headerKidHint,
         },
@@ -591,7 +591,7 @@ export async function generateSignature(params: GenerateSignatureParams): Promis
         registryAddress,
         payload,
         accountIdentifier: paramsAccountIdentifier,
-        expBlockStep,
+        expTimestampStep,
         keyPair,
         userSalt,
         zkLoginCompatibilityCircuitWasmPath,
@@ -605,7 +605,7 @@ export async function generateSignature(params: GenerateSignatureParams): Promis
 
     // 1. Check current account state
     let accountExists = false;
-    let expBlock = 0;
+    let expTimestamp = 0;
     let ephAddress: Address = zeroAddress;
     if (accountIdentifier) {
         const currentAccount = await readContract(rpcConfig, {
@@ -615,19 +615,19 @@ export async function generateSignature(params: GenerateSignatureParams): Promis
             args: [accountIdentifier],
         });
 
-        expBlock = Number(currentAccount.expBlock);
+        expTimestamp = Number(currentAccount.expTimestamp);
         ephAddress = currentAccount.ephAddress;
 
         // Account identifier is bytes32(0) if not found
         accountExists = currentAccount.accountIdentifier !== pad('0x');
     }
 
-    const currentBlock = await getBlockNumber(rpcConfig);
+    const currentTimestamp = Math.floor(Date.now() / 1000);
 
     // 2. Determine if a new proof is needed
     const shouldCreateNewAccount = (() => {
         if (!accountExists) return true; // Account doesn't exist yet
-        if (expBlock < currentBlock) return true; // Current key expired
+        if (expTimestamp < currentTimestamp) return true; // Current key expired
 
         // Check if provided keypair matches the registered one
         const pubkeyHex = toHex(keyPair.getPublicKey().toRawBytes());
@@ -653,7 +653,7 @@ export async function generateSignature(params: GenerateSignatureParams): Promis
             rpcConfig,
             registryAddress, // Pass through, though maybe removable later
             accountIdentifier,
-            expBlockStep,
+            expTimestampStep,
             keyPair,
             userSalt: userSalt!, // We've ensured userSalt is defined if shouldCreateNewAccount is true
             zkLoginCompatibilityCircuitWasmPath,
@@ -729,7 +729,7 @@ interface GenerateSimplePoseidonProofParams {
         ephemeralPublicKey1: bigint; // Upper part of pubkeyBE
         ephemeralPublicKey2: bigint; // Lower part of pubkeyBE
         addressSeed: bigint;
-        maxEpoch: number; // Corresponds to expBlock
+        maxEpoch: number; // Corresponds to expTimestamp
         issuerBase64: string;
         indexMod4: number;
         headerBase64: string;
